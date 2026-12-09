@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>dev.whatsapp-agents.billcutter-digest</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>&lt;NODE_BIN&gt;</string>
+      <string>&lt;BILLCUTTER_REPO_DIR&gt;/apps/cost-saver-agent/dist/cli.js</string>
+      <string>digest</string>
+      <string>--check-expiries</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>&lt;BILLCUTTER_REPO_DIR&gt;</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>TZ</key>
+      <string>&lt;IANA_TIMEZONE&gt;</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <array>
+      <dict>
+        <key>Weekday</key>
+        <integer>1</integer>
+        <key>Hour</key>
+        <integer>9</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+      </dict>
+      <dict>
+        <key>Hour</key>
+        <integer>10</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+      </dict>
+    </array>
+    <key>StandardOutPath</key>
+    <string>&lt;BILLCUTTER_LOG_DIR&gt;/billcutter-digest.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>&lt;BILLCUTTER_LOG_DIR&gt;/billcutter-digest.err.log</string>
+  </dict>
+</plist>
