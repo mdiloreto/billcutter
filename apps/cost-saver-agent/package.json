@@ -1,0 +1,29 @@
+{
+  "name": "@billcutter/cost-saver-agent",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "billcutter-cli": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --emitDeclarationOnly",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@whatsapp-agents/sdk": "file:../../vendor/whatsapp-agents-sdk-0.1.0.tgz",
+    "zod": "4.6.7"
+  }
+}
