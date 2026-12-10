@@ -537,7 +537,6 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
 
     const resolved = resolveServeOptionsFromEnv({
       BILLCUTTER_HOST: '127.0.0.1',
-      BILLCUTTER_PORT: '8795',
       BILLCUTTER_DB_PATH: ':memory:',
       TZ: TZ_AR,
       BILLCUTTER_READ_TOKEN: 'TOKEN_CLI_READ_01',
@@ -545,7 +544,7 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
       BILLCUTTER_NOTIFY_TOKEN: 'TOKEN_CLI_NOTIFY_01',
     });
     expect(resolved.mcp?.listenHost).toBe('127.0.0.1');
-    expect(resolved.mcp?.listenPort).toBe(8795);
+    expect(resolved.mcp?.listenPort).toBe(8796);
     expect(resolved.mcp?.tokens).toHaveLength(3);
 
     const tmpDir = mkdtempSync(join(tmpdir(), 'billcutter-cli-'));

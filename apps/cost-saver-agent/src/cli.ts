@@ -25,7 +25,7 @@ import {
 } from './scheduler.js';
 import { openBillcutterStore } from './store.js';
 
-export const DEFAULT_BILLCUTTER_PORT = 8795;
+export const DEFAULT_BILLCUTTER_PORT = 8796;
 export const DEFAULT_BILLCUTTER_DB_PATH = './data/billcutter.sqlite';
 
 export interface ParsedCliArgs {
@@ -44,7 +44,7 @@ export function formatCliHelp(): string {
     '',
     'Environment variables:',
     '  BILLCUTTER_HOST                      Loopback bind host (127.0.0.1 or ::1; default 127.0.0.1)',
-    '  BILLCUTTER_PORT                      MCP HTTP port (default 8795)',
+    '  BILLCUTTER_PORT                      MCP HTTP port (default 8796)',
     '  BILLCUTTER_DB_PATH                   SQLite database path (default ./data/billcutter.sqlite)',
     '  TZ                                   IANA timezone for deterministic schedules (default UTC)',
     '  LOG_LEVEL                            Pino log level (default info)',
