@@ -1,0 +1,411 @@
+import http from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import { AgentSdkError, ScheduleStatusOutputSchema, type DomainMcpServer } from '@whatsapp-agents/sdk';
+import {
+  createBillcutterMcpServer,
+  createBillcutterNotificationSinks,
+  createBillcutterScheduler,
+  ERR_SENSITIVE_DATA_FORBIDDEN,
+  openBillcutterStore,
+  SCHEDULE_ID_RENEWAL_REMINDERS,
+  SCHEDULE_ID_VERIFICATION_ALERTS,
+  SCHEDULE_ID_WEEKLY_PROMO_DIGEST,
+  type BillcutterStore,
+} from '../src/index.js';
+
+const READ_TOKEN = 'TOKEN_BILLCUTTER_READ_UNIT_TEST';
+const PROPOSE_TOKEN = 'TOKEN_BILLCUTTER_PROPOSE_UNIT_TEST';
+const NOTIFY_TOKEN = 'TOKEN_BILLCUTTER_NOTIFY_UNIT_TEST';
+const LUHN_VALID_PAN = ['4111', '1111', '1111', '1111'].join('');
+
+interface JsonRpcResponse {
+  readonly jsonrpc?: string;
+  readonly id?: unknown;
+  readonly result?: {
+    readonly tools?: readonly { readonly name: string }[];
+    readonly isError?: boolean;
+    readonly content?: readonly { readonly type: string; readonly text?: string }[];
+    readonly structuredContent?: Record<string, unknown>;
+  };
+  readonly error?: { readonly code: number; readonly message: string };
+}
+
+async function rawHttpRequest(options: {
+  readonly port: number;
+  readonly path: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: string;
+}): Promise<{ readonly statusCode: number; readonly body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: options.port,
+        path: options.path,
+        method: options.method,
+        headers: options.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (options.body !== undefined) {
+      req.write(options.body);
+    }
+    req.end();
+  });
+}
+
+async function postMcp(
+  url: string,
+  token: string,
+  payload: Record<string, unknown>,
+): Promise<{ readonly status: number; readonly json: JsonRpcResponse }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  return {
+    status: res.status,
+    json: JSON.parse(text) as JsonRpcResponse,
+  };
+}
+
+describe('Billcutter Domain MCP server', () => {
+  const activeServers: DomainMcpServer[] = [];
+  const activeStores: BillcutterStore[] = [];
+
+  afterEach(async () => {
+    while (activeServers.length > 0) {
+      const server = activeServers.pop();
+      if (server !== undefined) {
+        await server.stop();
+      }
+    }
+    while (activeStores.length > 0) {
+      const store = activeStores.pop();
+      store?.close();
+    }
+  });
+
+  function setupServer(nowMs = Date.parse('2026-06-01T12:00:00.000Z')): {
+    readonly store: BillcutterStore;
+    readonly server: DomainMcpServer;
+    readonly sinks: ReturnType<typeof createBillcutterNotificationSinks>;
+  } {
+    const store = openBillcutterStore({
+      dbPath: ':memory:',
+      timezone: 'America/Argentina/Buenos_Aires',
+      nowMs: () => nowMs,
+    });
+    activeStores.push(store);
+
+    const sinks = createBillcutterNotificationSinks({
+      agentId: 'billcutter',
+      store: store.agentStore,
+      nowMs: () => nowMs,
+    });
+
+    const scheduler = createBillcutterScheduler(store, sinks, {
+      agentId: 'billcutter',
+      timezone: 'America/Argentina/Buenos_Aires',
+      nowMs: () => nowMs,
+    });
+
+    const server = createBillcutterMcpServer({
+      agentId: 'billcutter',
+      store,
+      dispatcher: sinks.dispatcher,
+      scheduler,
+      timezone: 'America/Argentina/Buenos_Aires',
+      listenHost: '127.0.0.1',
+      listenPort: 0,
+      tokens: [
+        { principal: 'reader', scopes: ['read'], token: READ_TOKEN },
+        { principal: 'proposer', scopes: ['read', 'propose'], token: PROPOSE_TOKEN },
+        { principal: 'notifier', scopes: ['read', 'notify'], token: NOTIFY_TOKEN },
+      ],
+      nowMs: () => nowMs,
+    });
+    activeServers.push(server);
+
+    return { store, server, sinks };
+  }
+
+  it('refuses non-loopback listenHost fail-closed at startup', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    activeStores.push(store);
+    const sinks = createBillcutterNotificationSinks({ store: store.agentStore });
+
+    expect(() =>
+      createBillcutterMcpServer({
+        store,
+        dispatcher: sinks.dispatcher,
+        listenHost: '0.0.0.0',
+        listenPort: 0,
+        tokens: [{ principal: 'reader', scopes: ['read'], token: READ_TOKEN }],
+      }),
+    ).toThrow(AgentSdkError);
+  });
+
+  it('registers zero confirmation or cancellation tools and enforces /healthz, Host/Origin 403, and Bearer 401', async () => {
+    const { server } = setupServer();
+    const registeredNames = server.listRegisteredToolNames();
+    expect(registeredNames).toHaveLength(11);
+    for (const name of registeredNames) {
+      expect(name.toLowerCase()).not.toContain('confirm');
+      expect(name.toLowerCase()).not.toContain('cancel');
+      expect(name.toLowerCase()).not.toContain('channel_handle_inbound');
+    }
+
+    const started = await server.start();
+
+    // 1. /healthz works on allowlisted Host without Origin
+    const healthRes = await fetch(`http://127.0.0.1:${started.port}/healthz`);
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as Record<string, unknown>;
+    expect(healthBody.ok).toBe(true);
+    expect(healthBody.agentId).toBe('billcutter');
+    expect(healthBody.ready).toBe(true);
+
+    // 2. Any Origin header is rejected with HTTP 403
+    const originRes = await rawHttpRequest({
+      port: started.port,
+      path: '/mcp',
+      method: 'POST',
+      headers: {
+        Host: `127.0.0.1:${started.port}`,
+        Origin: 'https://evil.example',
+        Authorization: `Bearer ${READ_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    expect(originRes.statusCode).toBe(403);
+    expect(originRes.body).toContain('ERR_POLICY_DENIED');
+
+    // 3. Non-allowlisted Host header is rejected with HTTP 403
+    const badHostRes = await rawHttpRequest({
+      port: started.port,
+      path: '/mcp',
+      method: 'POST',
+      headers: {
+        Host: 'attacker.example:8795',
+        Authorization: `Bearer ${READ_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    expect(badHostRes.statusCode).toBe(403);
+    expect(badHostRes.body).toContain('ERR_POLICY_DENIED');
+
+    // 4. Missing Bearer token -> HTTP 401
+    const noAuthRes = await fetch(started.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    expect(noAuthRes.status).toBe(401);
+
+    // 5. Wrong Bearer token -> HTTP 401
+    const wrongAuthRes = await postMcp(started.url, 'TOKEN_WRONG_SECRET_VALUE', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {},
+    });
+    expect(wrongAuthRes.status).toBe(401);
+  });
+
+  it('enforces strict scope filtering across read, propose, and notify tokens and returns live schedule_status', async () => {
+    const { server, sinks } = setupServer();
+    const started = await server.start();
+
+    // read token sees ONLY the 6 read tools
+    const readList = await postMcp(started.url, READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {},
+    });
+    expect(readList.status).toBe(200);
+    const readToolNames = (readList.json.result?.tools ?? []).map((t) => t.name).sort();
+    expect(readToolNames).toEqual([
+      'billcutter_case_list',
+      'billcutter_opportunity_list',
+      'billcutter_profile_list',
+      'billcutter_savings_summary',
+      'billcutter_verification_list',
+      'schedule_status',
+    ]);
+
+    // read token CANNOT call propose tool
+    const readCallPropose = await postMcp(started.url, READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'billcutter_profile_upsert',
+        arguments: {
+          providerSlug: 'movistar',
+          country: 'AR',
+          category: 'isp',
+          planLabel: 'Fibra 300',
+          currency: 'ARS',
+          baselineMonthlyMinor: 5_000_000,
+          currentMonthlyMinor: 3_000_000,
+        },
+      },
+    });
+    expect(readCallPropose.status).toBe(200);
+    expect(readCallPropose.json.result?.isError).toBe(true);
+    expect(readCallPropose.json.result?.content?.[0]?.text).toContain('ERR_POLICY_DENIED');
+
+    // read token CANNOT call notify tool
+    const readCallNotify = await postMcp(started.url, READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'billcutter_digest_enqueue',
+        arguments: {},
+      },
+    });
+    expect(readCallNotify.json.result?.isError).toBe(true);
+    expect(readCallNotify.json.result?.content?.[0]?.text).toContain('ERR_POLICY_DENIED');
+
+    // propose token CAN upsert profile, CANNOT call notify tool
+    const proposeUpsert = await postMcp(started.url, PROPOSE_TOKEN, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'billcutter_profile_upsert',
+        arguments: {
+          providerSlug: 'movistar',
+          country: 'AR',
+          category: 'isp',
+          planLabel: 'Fibra 300',
+          currency: 'ARS',
+          baselineMonthlyMinor: 5_000_000,
+          currentMonthlyMinor: 3_000_000,
+          activeDiscountPct: 40,
+          discountExpiresOn: '2026-06-12',
+          billingDayOfMonth: 10,
+          notes: 'Retention discount active',
+        },
+      },
+    });
+    expect(proposeUpsert.status).toBe(200);
+    expect(proposeUpsert.json.result?.isError).not.toBe(true);
+    expect(proposeUpsert.json.result?.structuredContent?.created).toBe(true);
+
+    const proposeCallNotify = await postMcp(started.url, PROPOSE_TOKEN, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: {
+        name: 'billcutter_digest_enqueue',
+        arguments: {},
+      },
+    });
+    expect(proposeCallNotify.json.result?.isError).toBe(true);
+    expect(proposeCallNotify.json.result?.content?.[0]?.text).toContain('ERR_POLICY_DENIED');
+
+    // notify token CAN call billcutter_digest_enqueue
+    const notifyCall = await postMcp(started.url, NOTIFY_TOKEN, {
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: {
+        name: 'billcutter_digest_enqueue',
+        arguments: {
+          asOfDate: '2026-06-01',
+        },
+      },
+    });
+    expect(notifyCall.status).toBe(200);
+    expect(notifyCall.json.result?.isError).not.toBe(true);
+    expect(notifyCall.json.result?.structuredContent?.upcomingRenewalsCount).toBe(1);
+    expect(notifyCall.json.result?.structuredContent?.dispatchedCount).toBe(3);
+    expect(sinks.mcpPull?.listEvents()).toHaveLength(1);
+    expect(sinks.dashboard?.listEntries()).toHaveLength(1);
+
+    // schedule_status returns live schedule metadata for all 3 Billcutter schedules
+    const scheduleRes = await postMcp(started.url, READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: {
+        name: 'schedule_status',
+        arguments: {},
+      },
+    });
+    expect(scheduleRes.status).toBe(200);
+    expect(scheduleRes.json.result?.isError).not.toBe(true);
+    const parsedStatus = ScheduleStatusOutputSchema.parse(
+      scheduleRes.json.result?.structuredContent,
+    );
+    expect(parsedStatus.agentId).toBe('billcutter');
+    expect(parsedStatus.schedules.map((s) => s.id)).toEqual([
+      SCHEDULE_ID_RENEWAL_REMINDERS,
+      SCHEDULE_ID_VERIFICATION_ALERTS,
+      SCHEDULE_ID_WEEKLY_PROMO_DIGEST,
+    ]);
+  });
+
+  it('rejects sensitive data over MCP with ERR_SENSITIVE_DATA_FORBIDDEN and writes zero SQLite rows', async () => {
+    const { store, server } = setupServer();
+    const started = await server.start();
+
+    const res = await postMcp(started.url, PROPOSE_TOKEN, {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'billcutter_profile_upsert',
+        arguments: {
+          providerSlug: 'santander',
+          country: 'AR',
+          category: 'card',
+          planLabel: 'Black',
+          currency: 'ARS',
+          baselineMonthlyMinor: 2_000_000,
+          currentMonthlyMinor: 1_000_000,
+          notes: `PAN ${LUHN_VALID_PAN}`,
+        },
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.json.result?.isError).toBe(true);
+    const rawEnvelope = res.json.result?.content?.[0]?.text ?? '';
+    expect(rawEnvelope).toContain(ERR_SENSITIVE_DATA_FORBIDDEN);
+    const parsedEnvelope = JSON.parse(rawEnvelope) as {
+      readonly code: string;
+      readonly message: string;
+      readonly details?: { readonly domainCode?: string };
+    };
+    expect(parsedEnvelope.code).toBe('ERR_SECRET_TRIPWIRE');
+    expect(parsedEnvelope.details?.domainCode).toBe(ERR_SENSITIVE_DATA_FORBIDDEN);
+    expect(parsedEnvelope.message).not.toContain(LUHN_VALID_PAN);
+    expect(store.listProfiles()).toHaveLength(0);
+  });
+});
