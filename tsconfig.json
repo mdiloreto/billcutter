@@ -1,6 +1,8 @@
 {
   "files": [],
   "references": [
+    { "path": "./apps/cost-saver-agent" },
+    { "path": "./apps/cost-saver-agent/tsconfig.tests.json" },
     { "path": "./tsconfig.tests.json" }
   ]
 }

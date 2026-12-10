@@ -156,10 +156,37 @@ describe('scripts/check-pii.mjs', () => {
 });
 
 describe('scripts/lint-playbooks.mjs', () => {
-  it('validates all 5 v1 community playbooks in the repository', () => {
+  it('validates all 6 community playbooks in the repository', () => {
     const res = runNodeScript(LINT_PLAYBOOKS_SCRIPT, REPO_ROOT);
     expect(res.status).toBe(0);
-    expect(res.stdout).toContain('5 playbooks validated, 0 errors');
+    expect(res.stdout).toContain('6 playbooks validated, 0 errors');
+  });
+
+  it('validates playbooks/ar/comafi.md for multi-channel web_chat + formal_email BCRA routing and zero PII', () => {
+    const comafiPath = join(REPO_ROOT, 'playbooks', 'ar', 'comafi.md');
+    const content = readFileSync(comafiPath, 'utf8');
+
+    expect(content.startsWith('---\n')).toBe(true);
+    expect(content).toMatch(/^provider:\s*"Banco Comafi"$/m);
+    expect(content).toMatch(/^country:\s*"ar"$/m);
+    expect(content).toMatch(/^category:\s*"bank"$/m);
+    expect(content).toContain('web_chat');
+    expect(content).toContain('formal_email');
+    expect(content).toContain('BCRA');
+    expect(content).toContain('Protección de los Usuarios de Servicios Financieros');
+    expect(content).toContain('<CASE_NUMBER>');
+    expect(content).toContain('billcutter_case_upsert');
+
+    const dir = createTempDir('billcutter-comafi-');
+    mkdirSync(join(dir, 'playbooks', 'ar'), { recursive: true });
+    writeFileSync(join(dir, 'playbooks', 'ar', 'comafi.md'), content, 'utf8');
+
+    const lintRes = runNodeScript(LINT_PLAYBOOKS_SCRIPT, dir);
+    expect(lintRes.status).toBe(0);
+    expect(lintRes.stdout).toContain('1 playbooks validated, 0 errors');
+
+    const piiRes = runNodeScript(CHECK_PII_SCRIPT, dir);
+    expect(piiRes.status).toBe(0);
   });
 
   it('fails when a required frontmatter field is missing', () => {
@@ -271,5 +298,78 @@ describe('skills/discount-research/SKILL.md', () => {
     expect(content).toContain('billcutter_profile_upsert');
     expect(content).toContain('billcutter_opportunity_upsert');
     expect(content).toContain('propose');
+    expect(content).toContain('billcutter-negotiate');
+    expect(content).toContain('billcutter-verify');
+    expect(content).not.toContain('discount-negotiate');
+  });
+});
+
+describe('skills/billcutter-negotiate/SKILL.md', () => {
+  it('declares valid YAML frontmatter and covers 4 phases, menu fallback, keep-alive, multi-channel pivot, hard-stops, and I7 negotiator profile', () => {
+    const skillPath = join(REPO_ROOT, 'skills', 'billcutter-negotiate', 'SKILL.md');
+    const content = readFileSync(skillPath, 'utf8');
+
+    expect(content.startsWith('---\n')).toBe(true);
+    expect(content).toMatch(/^name:\s*billcutter-negotiate$/m);
+    expect(content).toMatch(/^description:\s*.+$/m);
+    expect(content).toContain('Invariant I7');
+    expect(content).toContain('`negotiator` profile');
+    expect(content).toContain('Phase 1');
+    expect(content).toContain('Phase 2');
+    expect(content).toContain('Phase 3');
+    expect(content).toContain('Phase 4');
+    expect(content).toContain('wa_menu_reply');
+    expect(content).toContain('ERR_UNSUPPORTED_OPERATION');
+    expect(content).toContain('keep-alive');
+    expect(content).toContain('wa_messages_wait');
+    expect(content).toContain('web_chat');
+    expect(content).toContain('formal_email');
+    expect(content).toContain('phone_human');
+    expect(content).toContain('awaiting_human');
+    expect(content).toContain('pending_approval');
+    expect(content).toContain('ERR_SECRET_TRIPWIRE');
+    expect(content).toContain('ERR_SENSITIVE_DATA_FORBIDDEN');
+    expect(content).toContain('billcutter_profile_list');
+    expect(content).toContain('billcutter_opportunity_list');
+    expect(content).toContain('billcutter_case_list');
+    expect(content).toContain('billcutter_case_upsert');
+  });
+});
+
+describe('skills/billcutter-verify/SKILL.md', () => {
+  it('declares valid YAML frontmatter and enforces ops-profile I7 isolation, Tier 0/1/2 verification, and discrepancy billing claims', () => {
+    const skillPath = join(REPO_ROOT, 'skills', 'billcutter-verify', 'SKILL.md');
+    const content = readFileSync(skillPath, 'utf8');
+
+    expect(content.startsWith('---\n')).toBe(true);
+    expect(content).toMatch(/^name:\s*billcutter-verify$/m);
+    expect(content).toMatch(/^description:\s*.+$/m);
+    expect(content).toContain('Invariant I7');
+    expect(content).toContain('`ops` profile ONLY — zero WhatsApp send capability');
+    expect(content).toContain('Tier 0');
+    expect(content).toContain('Tier 1');
+    expect(content).toContain('Tier 2');
+    expect(content).toContain('billcutter_verification_list');
+    expect(content).toContain('billcutter_verification_record');
+    expect(content).toContain('billcutter_case_list');
+    expect(content).toContain('billcutter_case_upsert');
+    expect(content).toContain('billcutter_savings_summary');
+    expect(content).toContain('discrepancy');
+    expect(content).toContain('billing_claim');
+  });
+});
+
+describe('deploy/compose.billcutter.yaml', () => {
+  it('enforces hardened host-network loopback binding, read-only rootfs, dropped capabilities, and /healthz check', () => {
+    const composePath = join(REPO_ROOT, 'deploy', 'compose.billcutter.yaml');
+    const content = readFileSync(composePath, 'utf8');
+
+    expect(content).toMatch(/^\s*network_mode:\s*host$/m);
+    expect(content).not.toMatch(/^\s*ports:\s*$/m);
+    expect(content).toMatch(/^\s*read_only:\s*true$/m);
+    expect(content).toMatch(/^\s*cap_drop:\s*\n\s*-\s*ALL$/m);
+    expect(content).toContain('no-new-privileges:true');
+    expect(content).toContain('http://127.0.0.1:8796/healthz');
+    expect(content).toMatch(/^\s*BILLCUTTER_HOST:\s*"127\.0\.0\.1"$/m);
   });
 });
