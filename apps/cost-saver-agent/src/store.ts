@@ -1,0 +1,1663 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import {
+  AgentSdkError,
+  openAgentStore,
+  UntrustedTextSchema,
+  WEEKDAYS,
+  wrapUntrustedText,
+  type AgentStore,
+  type OpenAgentStoreOptions,
+  type UntrustedText,
+  type Weekday,
+} from '@whatsapp-agents/sdk';
+import { z } from 'zod';
+import { assertNoSensitiveData } from './sensitive-data-guard.js';
+
+// ============================================================================
+// Domain Enums & Zod Schemas
+// ============================================================================
+
+export const SERVICE_CATEGORIES = [
+  'bank',
+  'card',
+  'telco',
+  'isp',
+  'utility',
+  'insurance',
+  'subscription',
+] as const;
+export const ServiceCategorySchema = z.enum(SERVICE_CATEGORIES);
+export type ServiceCategory = z.infer<typeof ServiceCategorySchema>;
+
+export const BENEFIT_TYPES = [
+  'rebate',
+  'discount_pct',
+  'fee_waiver',
+  'competitor_quote',
+] as const;
+export const BenefitTypeSchema = z.enum(BENEFIT_TYPES);
+export type BenefitType = z.infer<typeof BenefitTypeSchema>;
+
+export const SOURCE_TIERS = [
+  'public_web',
+  'builtin_connector',
+  'browser_supervised',
+  'mail_readonly',
+  'manual',
+] as const;
+export const SourceTierSchema = z.enum(SOURCE_TIERS);
+export type SourceTier = z.infer<typeof SourceTierSchema>;
+
+export const OPPORTUNITY_STATUSES = [
+  'discovered',
+  'active',
+  'expired',
+  'dismissed',
+] as const;
+export const OpportunityStatusSchema = z.enum(OPPORTUNITY_STATUSES);
+export type OpportunityStatus = z.infer<typeof OpportunityStatusSchema>;
+
+export const CASE_KINDS = [
+  'negotiation',
+  'fee_waiver',
+  'billing_claim',
+  'product_cancellation',
+] as const;
+export const CaseKindSchema = z.enum(CASE_KINDS);
+export type CaseKind = z.infer<typeof CaseKindSchema>;
+
+export const CASE_CHANNELS = [
+  'whatsapp',
+  'web_chat',
+  'formal_email',
+  'phone_human',
+] as const;
+export const CaseChannelSchema = z.enum(CASE_CHANNELS);
+export type CaseChannel = z.infer<typeof CaseChannelSchema>;
+
+export const CASE_STATUSES = [
+  'planned',
+  'in_progress',
+  'awaiting_human',
+  'offer_received',
+  'accepted_by_user',
+  'verifying_bill',
+  'verified',
+  'disputed',
+  'closed',
+] as const;
+export const CaseStatusSchema = z.enum(CASE_STATUSES);
+export type CaseStatus = z.infer<typeof CaseStatusSchema>;
+
+export const OPEN_CASE_STATUSES: ReadonlySet<CaseStatus> = new Set<CaseStatus>([
+  'planned',
+  'in_progress',
+  'awaiting_human',
+  'offer_received',
+  'accepted_by_user',
+  'verifying_bill',
+  'disputed',
+]);
+
+export const VERIFICATION_STATUSES = [
+  'pending',
+  'verified',
+  'discrepancy_opened',
+] as const;
+export const VerificationStatusSchema = z.enum(VERIFICATION_STATUSES);
+export type VerificationStatus = z.infer<typeof VerificationStatusSchema>;
+
+export const WeekdaySchema = z.enum(WEEKDAYS);
+
+const ISO_DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function isValidIsoDate(value: string): boolean {
+  const match = ISO_DATE_REGEX.exec(value);
+  if (match === null) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() + 1 === month &&
+    probe.getUTCDate() === day
+  );
+}
+
+export const IsoDateSchema = z
+  .string()
+  .regex(ISO_DATE_REGEX, 'Expected calendar date in YYYY-MM-DD format')
+  .refine(isValidIsoDate, 'Invalid calendar date');
+
+export const ChannelHistoryEntrySchema = z.strictObject({
+  channel: CaseChannelSchema,
+  switchedAt: z.string().min(1),
+  reason: z.string().min(1).max(256).optional(),
+});
+export type ChannelHistoryEntry = z.infer<typeof ChannelHistoryEntrySchema>;
+
+// ============================================================================
+// Read Record Schemas (Untrusted Text Wrapped!)
+// ============================================================================
+
+export const ServiceProfileSchema = z.strictObject({
+  id: z.string().min(1),
+  providerSlug: z.string().min(1),
+  country: z.string().min(2).max(8),
+  category: ServiceCategorySchema,
+  planLabel: z.string().min(1),
+  currency: z.string().min(3).max(8),
+  baselineMonthlyMinor: z.number().int().min(0),
+  currentMonthlyMinor: z.number().int().min(0),
+  activeDiscountPct: z.number().min(0).max(100),
+  discountExpiresOn: IsoDateSchema.nullable(),
+  billingDayOfMonth: z.number().int().min(1).max(31).nullable(),
+  notes: UntrustedTextSchema,
+  updatedAt: z.string().min(1),
+});
+export type ServiceProfile = z.infer<typeof ServiceProfileSchema>;
+
+export const OpportunitySchema = z.strictObject({
+  id: z.string().min(1),
+  dedupKey: z.string().min(1),
+  providerSlug: z.string().min(1),
+  title: UntrustedTextSchema,
+  details: UntrustedTextSchema,
+  benefitType: BenefitTypeSchema,
+  sourceTier: SourceTierSchema,
+  validFrom: IsoDateSchema.nullable(),
+  validUntil: IsoDateSchema.nullable(),
+  applicableDays: z.array(WeekdaySchema),
+  capMinor: z.number().int().min(0).nullable(),
+  status: OpportunityStatusSchema,
+  updatedAt: z.string().min(1),
+});
+export type Opportunity = z.infer<typeof OpportunitySchema>;
+
+export const SavingsCaseSchema = z.strictObject({
+  id: z.string().min(1),
+  profileId: z.string().min(1).nullable(),
+  kind: CaseKindSchema,
+  providerSlug: z.string().min(1),
+  channel: CaseChannelSchema,
+  channelHistory: z.array(ChannelHistoryEntrySchema),
+  status: CaseStatusSchema,
+  ticketRef: z.string().min(1).nullable(),
+  targetMinPct: z.number().min(0).max(100).nullable(),
+  achievedPct: z.number().min(0).max(100).nullable(),
+  achievedMonthlyMinor: z.number().int().min(0).nullable(),
+  estimatedMonthlySavingsMinor: z.number().int().min(0),
+  validUntil: IsoDateSchema.nullable(),
+  terms: UntrustedTextSchema,
+  updatedAt: z.string().min(1),
+});
+export type SavingsCase = z.infer<typeof SavingsCaseSchema>;
+
+export const BillVerificationSchema = z.strictObject({
+  id: z.string().min(1),
+  caseId: z.string().min(1),
+  expectedCheckDate: IsoDateSchema,
+  expectedAmountMinor: z.number().int().min(0),
+  observedAmountMinor: z.number().int().min(0).nullable(),
+  status: VerificationStatusSchema,
+  followupCaseId: z.string().min(1).nullable(),
+  checkedAt: z.string().min(1).nullable(),
+});
+export type BillVerification = z.infer<typeof BillVerificationSchema>;
+
+export const SavingsEventSchema = z.strictObject({
+  id: z.string().min(1),
+  caseId: z.string().min(1),
+  providerSlug: z.string().min(1),
+  currency: z.string().min(3).max(8),
+  monthlySavingsMinor: z.number().int().min(0),
+  recordedAt: z.string().min(1),
+});
+export type SavingsEvent = z.infer<typeof SavingsEventSchema>;
+
+export const CurrencySavingsBreakdownSchema = z.strictObject({
+  currency: z.string().min(3).max(8),
+  verifiedMonthlySavingsMinor: z.number().int().min(0),
+  verifiedAnnualizedSavingsMinor: z.number().int().min(0),
+  estimatedOpenMonthlySavingsMinor: z.number().int().min(0),
+  eventCount: z.number().int().min(0),
+});
+export type CurrencySavingsBreakdown = z.infer<typeof CurrencySavingsBreakdownSchema>;
+
+export const SavingsSummarySchema = z.strictObject({
+  verifiedMonthlySavingsMinor: z.number().int().min(0),
+  verifiedAnnualizedSavingsMinor: z.number().int().min(0),
+  estimatedOpenMonthlySavingsMinor: z.number().int().min(0),
+  profileCount: z.number().int().min(0),
+  activeOpportunityCount: z.number().int().min(0),
+  openCaseCount: z.number().int().min(0),
+  verifiedCaseCount: z.number().int().min(0),
+  pendingVerificationCount: z.number().int().min(0),
+  discrepancyCount: z.number().int().min(0),
+  byCurrency: z.array(CurrencySavingsBreakdownSchema),
+});
+export type SavingsSummary = z.infer<typeof SavingsSummarySchema>;
+
+// ============================================================================
+// Write Input Contracts
+// ============================================================================
+
+export interface UpsertProfileInput {
+  readonly id?: string;
+  readonly providerSlug: string;
+  readonly country: string;
+  readonly category: ServiceCategory;
+  readonly planLabel: string;
+  readonly currency: string;
+  readonly baselineMonthlyMinor: number;
+  readonly currentMonthlyMinor: number;
+  readonly activeDiscountPct?: number;
+  readonly discountExpiresOn?: string | null;
+  readonly billingDayOfMonth?: number | null;
+  readonly notes?: string;
+}
+
+export interface ListProfilesFilter {
+  readonly providerSlug?: string;
+  readonly country?: string;
+  readonly category?: ServiceCategory;
+  readonly limit?: number;
+}
+
+export interface UpsertOpportunityInput {
+  readonly dedupKey: string;
+  readonly providerSlug: string;
+  readonly title: string;
+  readonly details: string;
+  readonly benefitType: BenefitType;
+  readonly sourceTier: SourceTier;
+  readonly validFrom?: string | null;
+  readonly validUntil?: string | null;
+  readonly applicableDays?: readonly Weekday[];
+  readonly capMinor?: number | null;
+  readonly status?: OpportunityStatus;
+}
+
+export interface ListOpportunitiesFilter {
+  readonly providerSlug?: string;
+  readonly benefitType?: BenefitType;
+  readonly sourceTier?: SourceTier;
+  readonly status?: OpportunityStatus;
+  readonly activeOnly?: boolean;
+  readonly asOfDate?: string;
+  readonly limit?: number;
+}
+
+export interface UpsertCaseInput {
+  readonly id?: string;
+  readonly profileId?: string | null;
+  readonly kind: CaseKind;
+  readonly providerSlug: string;
+  readonly channel: CaseChannel;
+  readonly channelSwitchReason?: string;
+  readonly status?: CaseStatus;
+  readonly ticketRef?: string | null;
+  readonly targetMinPct?: number | null;
+  readonly achievedPct?: number | null;
+  readonly achievedMonthlyMinor?: number | null;
+  readonly estimatedMonthlySavingsMinor?: number;
+  readonly validUntil?: string | null;
+  readonly terms?: string;
+  readonly expectedCheckDate?: string;
+}
+
+export interface ListCasesFilter {
+  readonly profileId?: string;
+  readonly providerSlug?: string;
+  readonly kind?: CaseKind;
+  readonly channel?: CaseChannel;
+  readonly status?: CaseStatus;
+  readonly openOnly?: boolean;
+  readonly limit?: number;
+}
+
+export interface ListVerificationsFilter {
+  readonly caseId?: string;
+  readonly status?: VerificationStatus;
+  readonly dueOnOrBefore?: string;
+  readonly limit?: number;
+}
+
+export interface RecordBillVerificationInput {
+  readonly verificationId?: string;
+  readonly caseId?: string;
+  readonly observedAmountMinor: number;
+  readonly currency?: string;
+  readonly notes?: string;
+}
+
+export interface RecordBillVerificationResult {
+  readonly verification: BillVerification;
+  readonly parentCase: SavingsCase;
+  readonly followupCase: SavingsCase | null;
+  readonly savingsEvent: SavingsEvent | null;
+}
+
+// ============================================================================
+// Pure Date & Normalization Helpers
+// ============================================================================
+
+export function normalizeProviderSlug(raw: string): string {
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (normalized.length === 0) {
+    throw new AgentSdkError('ERR_VALIDATION', 'providerSlug must contain alphanumeric characters');
+  }
+  return normalized;
+}
+
+export function formatUtcIsoDate(epochMs: number): string {
+  const d = new Date(epochMs);
+  const year = String(d.getUTCFullYear()).padStart(4, '0');
+  const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function formatLocalIsoDate(epochMs: number, tz: string): string {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const parts = formatter.formatToParts(new Date(epochMs));
+  let year = '';
+  let month = '';
+  let day = '';
+  for (const part of parts) {
+    if (part.type === 'year') year = part.value;
+    else if (part.type === 'month') month = part.value;
+    else if (part.type === 'day') day = part.value;
+  }
+  return `${year}-${month}-${day}`;
+}
+
+export function diffIsoDatesDays(fromIsoDate: string, toIsoDate: string): number {
+  const fromMatch = ISO_DATE_REGEX.exec(fromIsoDate);
+  const toMatch = ISO_DATE_REGEX.exec(toIsoDate);
+  if (fromMatch === null || toMatch === null) {
+    throw new AgentSdkError('ERR_VALIDATION', 'Expected YYYY-MM-DD ISO dates');
+  }
+  const fromMs = Date.UTC(Number(fromMatch[1]), Number(fromMatch[2]) - 1, Number(fromMatch[3]));
+  const toMs = Date.UTC(Number(toMatch[1]), Number(toMatch[2]) - 1, Number(toMatch[3]));
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
+export function addIsoDateDays(isoDate: string, deltaDays: number): string {
+  const match = ISO_DATE_REGEX.exec(isoDate);
+  if (match === null) {
+    throw new AgentSdkError('ERR_VALIDATION', `Invalid ISO date '${isoDate}'`);
+  }
+  const next = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays),
+  );
+  return formatUtcIsoDate(next.getTime());
+}
+
+function daysInMonth(year: number, month1Based: number): number {
+  return new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+}
+
+/**
+ * Computes the next billing cycle date strictly after `fromIsoDate`.
+ * If `billingDayOfMonth` is null, schedules 30 calendar days after `fromIsoDate`.
+ */
+export function computeNextBillingCheckDate(
+  fromIsoDate: string,
+  billingDayOfMonth: number | null,
+): string {
+  if (billingDayOfMonth === null) {
+    return addIsoDateDays(fromIsoDate, 30);
+  }
+  const match = ISO_DATE_REGEX.exec(fromIsoDate);
+  if (match === null) {
+    throw new AgentSdkError('ERR_VALIDATION', `Invalid ISO date '${fromIsoDate}'`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+
+  const clampedThisMonth = Math.min(billingDayOfMonth, daysInMonth(year, month));
+  if (clampedThisMonth > day) {
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(clampedThisMonth).padStart(2, '0')}`;
+  }
+
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextYear = month === 12 ? year + 1 : year;
+  const clampedNextMonth = Math.min(billingDayOfMonth, daysInMonth(nextYear, nextMonth));
+  return `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-${String(clampedNextMonth).padStart(2, '0')}`;
+}
+
+// ============================================================================
+// SQLite Schema Migrations (Idempotent)
+// ============================================================================
+
+const BILLCUTTER_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS service_profiles (
+  id TEXT PRIMARY KEY,
+  provider_slug TEXT NOT NULL,
+  country TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('bank','card','telco','isp','utility','insurance','subscription')),
+  plan_label TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  baseline_monthly_minor INTEGER NOT NULL CHECK (baseline_monthly_minor >= 0),
+  current_monthly_minor INTEGER NOT NULL CHECK (current_monthly_minor >= 0),
+  active_discount_pct REAL NOT NULL DEFAULT 0 CHECK (active_discount_pct >= 0 AND active_discount_pct <= 100),
+  discount_expires_on TEXT,
+  billing_day_of_month INTEGER CHECK (billing_day_of_month IS NULL OR (billing_day_of_month >= 1 AND billing_day_of_month <= 31)),
+  notes_untrusted TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_service_profiles_provider
+  ON service_profiles (provider_slug);
+
+CREATE INDEX IF NOT EXISTS idx_service_profiles_expires
+  ON service_profiles (discount_expires_on);
+
+CREATE TABLE IF NOT EXISTS opportunities (
+  id TEXT PRIMARY KEY,
+  dedup_key TEXT NOT NULL UNIQUE,
+  provider_slug TEXT NOT NULL,
+  title_untrusted TEXT NOT NULL,
+  details_untrusted TEXT NOT NULL,
+  benefit_type TEXT NOT NULL CHECK (benefit_type IN ('rebate','discount_pct','fee_waiver','competitor_quote')),
+  source_tier TEXT NOT NULL CHECK (source_tier IN ('public_web','builtin_connector','browser_supervised','mail_readonly','manual')),
+  valid_from TEXT,
+  valid_until TEXT,
+  applicable_days_json TEXT NOT NULL DEFAULT '[]',
+  cap_minor INTEGER CHECK (cap_minor IS NULL OR cap_minor >= 0),
+  status TEXT NOT NULL DEFAULT 'discovered' CHECK (status IN ('discovered','active','expired','dismissed')),
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_opportunities_provider_status
+  ON opportunities (provider_slug, status);
+
+CREATE TABLE IF NOT EXISTS cases (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT REFERENCES service_profiles(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('negotiation','fee_waiver','billing_claim','product_cancellation')),
+  provider_slug TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('whatsapp','web_chat','formal_email','phone_human')),
+  channel_history_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned','in_progress','awaiting_human','offer_received','accepted_by_user','verifying_bill','verified','disputed','closed')),
+  ticket_ref TEXT,
+  target_min_pct REAL CHECK (target_min_pct IS NULL OR (target_min_pct >= 0 AND target_min_pct <= 100)),
+  achieved_pct REAL CHECK (achieved_pct IS NULL OR (achieved_pct >= 0 AND achieved_pct <= 100)),
+  achieved_monthly_minor INTEGER CHECK (achieved_monthly_minor IS NULL OR achieved_monthly_minor >= 0),
+  estimated_monthly_savings_minor INTEGER NOT NULL DEFAULT 0 CHECK (estimated_monthly_savings_minor >= 0),
+  valid_until TEXT,
+  terms_untrusted TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_cases_provider_status
+  ON cases (provider_slug, status);
+
+CREATE INDEX IF NOT EXISTS idx_cases_profile_id
+  ON cases (profile_id);
+
+CREATE TABLE IF NOT EXISTS bill_verifications (
+  id TEXT PRIMARY KEY,
+  case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+  expected_check_date TEXT NOT NULL,
+  expected_amount_minor INTEGER NOT NULL CHECK (expected_amount_minor >= 0),
+  observed_amount_minor INTEGER CHECK (observed_amount_minor IS NULL OR observed_amount_minor >= 0),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','verified','discrepancy_opened')),
+  followup_case_id TEXT REFERENCES cases(id) ON DELETE SET NULL,
+  checked_at TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_bill_verifications_status_date
+  ON bill_verifications (status, expected_check_date);
+
+CREATE INDEX IF NOT EXISTS idx_bill_verifications_case
+  ON bill_verifications (case_id);
+
+CREATE TABLE IF NOT EXISTS savings_events (
+  id TEXT PRIMARY KEY,
+  case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+  provider_slug TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  monthly_savings_minor INTEGER NOT NULL CHECK (monthly_savings_minor >= 0),
+  recorded_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_savings_events_case
+  ON savings_events (case_id);
+`;
+
+export function migrateBillcutterSchema(db: DatabaseSync): void {
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = FULL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(BILLCUTTER_SCHEMA_SQL);
+}
+
+// ============================================================================
+// Row Mappers
+// ============================================================================
+
+function asString(value: unknown, col: string): string {
+  if (typeof value !== 'string') {
+    throw new AgentSdkError('ERR_INTERNAL', `Expected TEXT column '${col}', got ${typeof value}`);
+  }
+  return value;
+}
+
+function asNullableString(value: unknown, col: string): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  return asString(value, col);
+}
+
+function asNumber(value: unknown, col: string): number {
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value === 'bigint') {
+    return Number(value);
+  }
+  throw new AgentSdkError('ERR_INTERNAL', `Expected numeric column '${col}', got ${typeof value}`);
+}
+
+function asNullableNumber(value: unknown, col: string): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  return asNumber(value, col);
+}
+
+function mapProfileRow(raw: Record<string, unknown>): ServiceProfile {
+  const notes: UntrustedText = wrapUntrustedText(asString(raw.notes_untrusted, 'notes_untrusted'));
+  return {
+    id: asString(raw.id, 'id'),
+    providerSlug: asString(raw.provider_slug, 'provider_slug'),
+    country: asString(raw.country, 'country'),
+    category: asString(raw.category, 'category') as ServiceCategory,
+    planLabel: asString(raw.plan_label, 'plan_label'),
+    currency: asString(raw.currency, 'currency'),
+    baselineMonthlyMinor: asNumber(raw.baseline_monthly_minor, 'baseline_monthly_minor'),
+    currentMonthlyMinor: asNumber(raw.current_monthly_minor, 'current_monthly_minor'),
+    activeDiscountPct: asNumber(raw.active_discount_pct, 'active_discount_pct'),
+    discountExpiresOn: asNullableString(raw.discount_expires_on, 'discount_expires_on'),
+    billingDayOfMonth: asNullableNumber(raw.billing_day_of_month, 'billing_day_of_month'),
+    notes,
+    updatedAt: asString(raw.updated_at, 'updated_at'),
+  };
+}
+
+function mapOpportunityRow(raw: Record<string, unknown>): Opportunity {
+  const rawDays: unknown = JSON.parse(asString(raw.applicable_days_json, 'applicable_days_json'));
+  const parsedDays = z.array(WeekdaySchema).parse(rawDays);
+  return {
+    id: asString(raw.id, 'id'),
+    dedupKey: asString(raw.dedup_key, 'dedup_key'),
+    providerSlug: asString(raw.provider_slug, 'provider_slug'),
+    title: wrapUntrustedText(asString(raw.title_untrusted, 'title_untrusted')),
+    details: wrapUntrustedText(asString(raw.details_untrusted, 'details_untrusted')),
+    benefitType: asString(raw.benefit_type, 'benefit_type') as BenefitType,
+    sourceTier: asString(raw.source_tier, 'source_tier') as SourceTier,
+    validFrom: asNullableString(raw.valid_from, 'valid_from'),
+    validUntil: asNullableString(raw.valid_until, 'valid_until'),
+    applicableDays: parsedDays,
+    capMinor: asNullableNumber(raw.cap_minor, 'cap_minor'),
+    status: asString(raw.status, 'status') as OpportunityStatus,
+    updatedAt: asString(raw.updated_at, 'updated_at'),
+  };
+}
+
+function mapCaseRow(raw: Record<string, unknown>): SavingsCase {
+  const rawHistory: unknown = JSON.parse(asString(raw.channel_history_json, 'channel_history_json'));
+  const parsedHistory = z.array(ChannelHistoryEntrySchema).parse(rawHistory);
+  return {
+    id: asString(raw.id, 'id'),
+    profileId: asNullableString(raw.profile_id, 'profile_id'),
+    kind: asString(raw.kind, 'kind') as CaseKind,
+    providerSlug: asString(raw.provider_slug, 'provider_slug'),
+    channel: asString(raw.channel, 'channel') as CaseChannel,
+    channelHistory: parsedHistory,
+    status: asString(raw.status, 'status') as CaseStatus,
+    ticketRef: asNullableString(raw.ticket_ref, 'ticket_ref'),
+    targetMinPct: asNullableNumber(raw.target_min_pct, 'target_min_pct'),
+    achievedPct: asNullableNumber(raw.achieved_pct, 'achieved_pct'),
+    achievedMonthlyMinor: asNullableNumber(raw.achieved_monthly_minor, 'achieved_monthly_minor'),
+    estimatedMonthlySavingsMinor: asNumber(
+      raw.estimated_monthly_savings_minor,
+      'estimated_monthly_savings_minor',
+    ),
+    validUntil: asNullableString(raw.valid_until, 'valid_until'),
+    terms: wrapUntrustedText(asString(raw.terms_untrusted, 'terms_untrusted')),
+    updatedAt: asString(raw.updated_at, 'updated_at'),
+  };
+}
+
+function mapVerificationRow(raw: Record<string, unknown>): BillVerification {
+  return {
+    id: asString(raw.id, 'id'),
+    caseId: asString(raw.case_id, 'case_id'),
+    expectedCheckDate: asString(raw.expected_check_date, 'expected_check_date'),
+    expectedAmountMinor: asNumber(raw.expected_amount_minor, 'expected_amount_minor'),
+    observedAmountMinor: asNullableNumber(raw.observed_amount_minor, 'observed_amount_minor'),
+    status: asString(raw.status, 'status') as VerificationStatus,
+    followupCaseId: asNullableString(raw.followup_case_id, 'followup_case_id'),
+    checkedAt: asNullableString(raw.checked_at, 'checked_at'),
+  };
+}
+
+function mapSavingsEventRow(raw: Record<string, unknown>): SavingsEvent {
+  return {
+    id: asString(raw.id, 'id'),
+    caseId: asString(raw.case_id, 'case_id'),
+    providerSlug: asString(raw.provider_slug, 'provider_slug'),
+    currency: asString(raw.currency, 'currency'),
+    monthlySavingsMinor: asNumber(raw.monthly_savings_minor, 'monthly_savings_minor'),
+    recordedAt: asString(raw.recorded_at, 'recorded_at'),
+  };
+}
+
+// ============================================================================
+// Billcutter Domain Store Interface & Implementation
+// ============================================================================
+
+export interface BillcutterStoreOptions {
+  readonly nowMs?: () => number;
+  readonly timezone?: string;
+}
+
+export interface BillcutterStore {
+  readonly agentStore: AgentStore;
+  readonly db: DatabaseSync;
+  close(): void;
+
+  // Service profiles
+  upsertProfile(input: UpsertProfileInput): { readonly profile: ServiceProfile; readonly created: boolean };
+  getProfileById(id: string): ServiceProfile | null;
+  listProfiles(filter?: ListProfilesFilter): ServiceProfile[];
+
+  // Opportunities
+  upsertOpportunity(input: UpsertOpportunityInput): {
+    readonly opportunity: Opportunity;
+    readonly created: boolean;
+  };
+  getOpportunityById(id: string): Opportunity | null;
+  listOpportunities(filter?: ListOpportunitiesFilter): Opportunity[];
+
+  // Cases
+  upsertCase(input: UpsertCaseInput): {
+    readonly savingsCase: SavingsCase;
+    readonly created: boolean;
+    readonly verification: BillVerification | null;
+  };
+  getCaseById(id: string): SavingsCase | null;
+  listCases(filter?: ListCasesFilter): SavingsCase[];
+
+  // Bill verifications
+  getVerificationById(id: string): BillVerification | null;
+  listVerifications(filter?: ListVerificationsFilter): BillVerification[];
+  recordBillVerification(input: RecordBillVerificationInput): RecordBillVerificationResult;
+
+  // Savings events & summaries
+  listSavingsEvents(limit?: number): SavingsEvent[];
+  getSavingsSummary(): SavingsSummary;
+}
+
+function makeOpaqueId(prefix: string): string {
+  return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+}
+
+export function createBillcutterStore(
+  agentStore: AgentStore,
+  options?: BillcutterStoreOptions,
+): BillcutterStore {
+  const db = agentStore.db;
+  const nowMs = options?.nowMs ?? (() => Date.now());
+  const timezone = options?.timezone ?? 'UTC';
+
+  // PRAGMAs must execute outside an active SQLite transaction (SQLite forbids
+  // changing journal_mode / synchronous / foreign_keys inside a transaction).
+  migrateBillcutterSchema(db);
+
+  const stmtGetProfileById = db.prepare(
+    `SELECT * FROM service_profiles WHERE id = ?`,
+  );
+  const stmtFindProfileByNaturalKey = db.prepare(
+    `SELECT * FROM service_profiles WHERE provider_slug = ? AND country = ? AND plan_label = ? LIMIT 1`,
+  );
+  const stmtInsertProfile = db.prepare(
+    `INSERT INTO service_profiles
+       (id, provider_slug, country, category, plan_label, currency, baseline_monthly_minor,
+        current_monthly_minor, active_discount_pct, discount_expires_on, billing_day_of_month,
+        notes_untrusted, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtUpdateProfile = db.prepare(
+    `UPDATE service_profiles
+     SET provider_slug = ?, country = ?, category = ?, plan_label = ?, currency = ?,
+         baseline_monthly_minor = ?, current_monthly_minor = ?, active_discount_pct = ?,
+         discount_expires_on = ?, billing_day_of_month = ?, notes_untrusted = ?, updated_at = ?
+     WHERE id = ?`,
+  );
+
+  const stmtGetOpportunityById = db.prepare(
+    `SELECT * FROM opportunities WHERE id = ?`,
+  );
+  const stmtGetOpportunityByDedup = db.prepare(
+    `SELECT * FROM opportunities WHERE dedup_key = ?`,
+  );
+  const stmtInsertOpportunity = db.prepare(
+    `INSERT INTO opportunities
+       (id, dedup_key, provider_slug, title_untrusted, details_untrusted, benefit_type,
+        source_tier, valid_from, valid_until, applicable_days_json, cap_minor, status, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtUpdateOpportunityByDedup = db.prepare(
+    `UPDATE opportunities
+     SET provider_slug = ?, title_untrusted = ?, details_untrusted = ?, benefit_type = ?,
+         source_tier = ?, valid_from = ?, valid_until = ?, applicable_days_json = ?,
+         cap_minor = ?, status = ?, updated_at = ?
+     WHERE dedup_key = ?`,
+  );
+
+  const stmtGetCaseById = db.prepare(`SELECT * FROM cases WHERE id = ?`);
+  const stmtInsertCase = db.prepare(
+    `INSERT INTO cases
+       (id, profile_id, kind, provider_slug, channel, channel_history_json, status, ticket_ref,
+        target_min_pct, achieved_pct, achieved_monthly_minor, estimated_monthly_savings_minor,
+        valid_until, terms_untrusted, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtUpdateCase = db.prepare(
+    `UPDATE cases
+     SET profile_id = ?, kind = ?, provider_slug = ?, channel = ?, channel_history_json = ?,
+         status = ?, ticket_ref = ?, target_min_pct = ?, achieved_pct = ?,
+         achieved_monthly_minor = ?, estimated_monthly_savings_minor = ?, valid_until = ?,
+         terms_untrusted = ?, updated_at = ?
+     WHERE id = ?`,
+  );
+  const stmtUpdateCaseStatus = db.prepare(
+    `UPDATE cases SET status = ?, updated_at = ? WHERE id = ?`,
+  );
+
+  const stmtGetVerificationById = db.prepare(`SELECT * FROM bill_verifications WHERE id = ?`);
+  const stmtGetPendingVerificationByCase = db.prepare(
+    `SELECT * FROM bill_verifications WHERE case_id = ? AND status = 'pending' ORDER BY expected_check_date ASC LIMIT 1`,
+  );
+  const stmtGetAnyVerificationByCase = db.prepare(
+    `SELECT * FROM bill_verifications WHERE case_id = ? ORDER BY expected_check_date DESC LIMIT 1`,
+  );
+  const stmtInsertVerification = db.prepare(
+    `INSERT INTO bill_verifications
+       (id, case_id, expected_check_date, expected_amount_minor, observed_amount_minor,
+        status, followup_case_id, checked_at)
+     VALUES (?, ?, ?, ?, NULL, 'pending', NULL, NULL)`,
+  );
+  const stmtUpdateVerificationResult = db.prepare(
+    `UPDATE bill_verifications
+     SET observed_amount_minor = ?, status = ?, followup_case_id = ?, checked_at = ?
+     WHERE id = ?`,
+  );
+
+  const stmtInsertSavingsEvent = db.prepare(
+    `INSERT INTO savings_events (id, case_id, provider_slug, currency, monthly_savings_minor, recorded_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtGetSavingsEventByCase = db.prepare(
+    `SELECT * FROM savings_events WHERE case_id = ? ORDER BY recorded_at DESC LIMIT 1`,
+  );
+  const stmtListSavingsEvents = db.prepare(
+    `SELECT * FROM savings_events ORDER BY recorded_at DESC, id DESC LIMIT ?`,
+  );
+
+  const getProfileById = (id: string): ServiceProfile | null => {
+    const raw = stmtGetProfileById.get(id) as Record<string, unknown> | undefined;
+    return raw !== undefined ? mapProfileRow(raw) : null;
+  };
+
+  const getOpportunityById = (id: string): Opportunity | null => {
+    const raw = stmtGetOpportunityById.get(id) as Record<string, unknown> | undefined;
+    return raw !== undefined ? mapOpportunityRow(raw) : null;
+  };
+
+  const getCaseById = (id: string): SavingsCase | null => {
+    const raw = stmtGetCaseById.get(id) as Record<string, unknown> | undefined;
+    return raw !== undefined ? mapCaseRow(raw) : null;
+  };
+
+  const getVerificationById = (id: string): BillVerification | null => {
+    const raw = stmtGetVerificationById.get(id) as Record<string, unknown> | undefined;
+    return raw !== undefined ? mapVerificationRow(raw) : null;
+  };
+
+  const domainStore: BillcutterStore = {
+    agentStore,
+    db,
+    close(): void {
+      agentStore.close();
+    },
+
+    upsertProfile(input): { readonly profile: ServiceProfile; readonly created: boolean } {
+      // Fail-closed sensitive-data tripwire BEFORE touching SQLite.
+      assertNoSensitiveData(input, 'profile');
+
+      const providerSlug = normalizeProviderSlug(input.providerSlug);
+      const country = input.country.trim().toUpperCase();
+      const planLabel = input.planLabel.trim();
+      const currency = input.currency.trim().toUpperCase();
+      const activeDiscountPct = input.activeDiscountPct ?? 0;
+      const discountExpiresOn = input.discountExpiresOn ?? null;
+      const billingDayOfMonth = input.billingDayOfMonth ?? null;
+      const notes = input.notes ?? '';
+
+      if (discountExpiresOn !== null && !isValidIsoDate(discountExpiresOn)) {
+        throw new AgentSdkError(
+          'ERR_VALIDATION',
+          `Invalid discountExpiresOn date '${discountExpiresOn}'`,
+        );
+      }
+      if (
+        billingDayOfMonth !== null &&
+        (!Number.isInteger(billingDayOfMonth) || billingDayOfMonth < 1 || billingDayOfMonth > 31)
+      ) {
+        throw new AgentSdkError(
+          'ERR_VALIDATION',
+          `Invalid billingDayOfMonth '${billingDayOfMonth}' (expected 1..31)`,
+        );
+      }
+
+      const updatedAt = new Date(nowMs()).toISOString();
+
+      return agentStore.inTransaction(() => {
+        let existing: ServiceProfile | null;
+        if (input.id !== undefined) {
+          existing = getProfileById(input.id);
+        } else {
+          const naturalRaw = stmtFindProfileByNaturalKey.get(
+            providerSlug,
+            country,
+            planLabel,
+          ) as Record<string, unknown> | undefined;
+          existing = naturalRaw !== undefined ? mapProfileRow(naturalRaw) : null;
+        }
+
+        if (existing !== null) {
+          stmtUpdateProfile.run(
+            providerSlug,
+            country,
+            input.category,
+            planLabel,
+            currency,
+            Math.trunc(input.baselineMonthlyMinor),
+            Math.trunc(input.currentMonthlyMinor),
+            activeDiscountPct,
+            discountExpiresOn,
+            billingDayOfMonth,
+            notes,
+            updatedAt,
+            existing.id,
+          );
+          const updated = getProfileById(existing.id);
+          if (updated === null) {
+            throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload updated service profile');
+          }
+          return { profile: updated, created: false };
+        }
+
+        const id = input.id?.trim() ?? makeOpaqueId('prof');
+        stmtInsertProfile.run(
+          id,
+          providerSlug,
+          country,
+          input.category,
+          planLabel,
+          currency,
+          Math.trunc(input.baselineMonthlyMinor),
+          Math.trunc(input.currentMonthlyMinor),
+          activeDiscountPct,
+          discountExpiresOn,
+          billingDayOfMonth,
+          notes,
+          updatedAt,
+        );
+        const inserted = getProfileById(id);
+        if (inserted === null) {
+          throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload inserted service profile');
+        }
+        return { profile: inserted, created: true };
+      });
+    },
+
+    getProfileById,
+
+    listProfiles(filter): ServiceProfile[] {
+      const clauses: string[] = [];
+      const params: SQLInputValue[] = [];
+      if (filter?.providerSlug !== undefined) {
+        clauses.push('provider_slug = ?');
+        params.push(normalizeProviderSlug(filter.providerSlug));
+      }
+      if (filter?.country !== undefined) {
+        clauses.push('country = ?');
+        params.push(filter.country.trim().toUpperCase());
+      }
+      if (filter?.category !== undefined) {
+        clauses.push('category = ?');
+        params.push(filter.category);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const limit = Math.max(1, Math.min(500, Math.trunc(filter?.limit ?? 100)));
+      params.push(limit);
+
+      const rows = db
+        .prepare(`SELECT * FROM service_profiles ${where} ORDER BY provider_slug ASC, plan_label ASC LIMIT ?`)
+        .all(...params) as Record<string, unknown>[];
+      return rows.map(mapProfileRow);
+    },
+
+    upsertOpportunity(input): { readonly opportunity: Opportunity; readonly created: boolean } {
+      assertNoSensitiveData(input, 'opportunity');
+
+      const dedupKey = input.dedupKey.trim();
+      if (dedupKey.length === 0) {
+        throw new AgentSdkError('ERR_VALIDATION', 'Opportunity dedupKey must be non-empty');
+      }
+      const providerSlug = normalizeProviderSlug(input.providerSlug);
+      const validFrom = input.validFrom ?? null;
+      const validUntil = input.validUntil ?? null;
+      if (validFrom !== null && !isValidIsoDate(validFrom)) {
+        throw new AgentSdkError('ERR_VALIDATION', `Invalid validFrom date '${validFrom}'`);
+      }
+      if (validUntil !== null && !isValidIsoDate(validUntil)) {
+        throw new AgentSdkError('ERR_VALIDATION', `Invalid validUntil date '${validUntil}'`);
+      }
+
+      const applicableDays = input.applicableDays ? [...new Set(input.applicableDays)] : [];
+      const capMinor = input.capMinor ?? null;
+      const status: OpportunityStatus = input.status ?? 'active';
+      const updatedAt = new Date(nowMs()).toISOString();
+
+      return agentStore.inTransaction(() => {
+        const existingRaw = stmtGetOpportunityByDedup.get(dedupKey) as
+          | Record<string, unknown>
+          | undefined;
+        if (existingRaw !== undefined) {
+          const existing = mapOpportunityRow(existingRaw);
+          stmtUpdateOpportunityByDedup.run(
+            providerSlug,
+            input.title,
+            input.details,
+            input.benefitType,
+            input.sourceTier,
+            validFrom,
+            validUntil,
+            JSON.stringify(applicableDays),
+            capMinor !== null ? Math.trunc(capMinor) : null,
+            status,
+            updatedAt,
+            dedupKey,
+          );
+          const updated = getOpportunityById(existing.id);
+          if (updated === null) {
+            throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload updated opportunity');
+          }
+          return { opportunity: updated, created: false };
+        }
+
+        const id = makeOpaqueId('opp');
+        stmtInsertOpportunity.run(
+          id,
+          dedupKey,
+          providerSlug,
+          input.title,
+          input.details,
+          input.benefitType,
+          input.sourceTier,
+          validFrom,
+          validUntil,
+          JSON.stringify(applicableDays),
+          capMinor !== null ? Math.trunc(capMinor) : null,
+          status,
+          updatedAt,
+        );
+        const inserted = getOpportunityById(id);
+        if (inserted === null) {
+          throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload inserted opportunity');
+        }
+        return { opportunity: inserted, created: true };
+      });
+    },
+
+    getOpportunityById,
+
+    listOpportunities(filter): Opportunity[] {
+      const clauses: string[] = [];
+      const params: SQLInputValue[] = [];
+      if (filter?.providerSlug !== undefined) {
+        clauses.push('provider_slug = ?');
+        params.push(normalizeProviderSlug(filter.providerSlug));
+      }
+      if (filter?.benefitType !== undefined) {
+        clauses.push('benefit_type = ?');
+        params.push(filter.benefitType);
+      }
+      if (filter?.sourceTier !== undefined) {
+        clauses.push('source_tier = ?');
+        params.push(filter.sourceTier);
+      }
+      if (filter?.status !== undefined) {
+        clauses.push('status = ?');
+        params.push(filter.status);
+      } else if (filter?.activeOnly === true) {
+        clauses.push("status IN ('discovered', 'active')");
+      }
+      if (filter?.asOfDate !== undefined) {
+        clauses.push('(valid_from IS NULL OR valid_from <= ?)');
+        params.push(filter.asOfDate);
+        clauses.push('(valid_until IS NULL OR valid_until >= ?)');
+        params.push(filter.asOfDate);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const limit = Math.max(1, Math.min(500, Math.trunc(filter?.limit ?? 100)));
+      params.push(limit);
+
+      const rows = db
+        .prepare(`SELECT * FROM opportunities ${where} ORDER BY updated_at DESC, id ASC LIMIT ?`)
+        .all(...params) as Record<string, unknown>[];
+      return rows.map(mapOpportunityRow);
+    },
+
+    upsertCase(input): {
+      readonly savingsCase: SavingsCase;
+      readonly created: boolean;
+      readonly verification: BillVerification | null;
+    } {
+      assertNoSensitiveData(input, 'case');
+
+      const providerSlug = normalizeProviderSlug(input.providerSlug);
+      const validUntil = input.validUntil ?? null;
+      if (validUntil !== null && !isValidIsoDate(validUntil)) {
+        throw new AgentSdkError('ERR_VALIDATION', `Invalid validUntil date '${validUntil}'`);
+      }
+      if (input.expectedCheckDate !== undefined && !isValidIsoDate(input.expectedCheckDate)) {
+        throw new AgentSdkError(
+          'ERR_VALIDATION',
+          `Invalid expectedCheckDate '${input.expectedCheckDate}'`,
+        );
+      }
+
+      const now = nowMs();
+      const nowIso = new Date(now).toISOString();
+      const todayLocal = formatLocalIsoDate(now, timezone);
+
+      return agentStore.inTransaction(() => {
+        const existing = input.id !== undefined ? getCaseById(input.id) : null;
+        const profileId = input.profileId !== undefined ? input.profileId : (existing?.profileId ?? null);
+        const linkedProfile = profileId !== null ? getProfileById(profileId) : null;
+        if (profileId !== null && linkedProfile === null) {
+          throw new AgentSdkError('ERR_NOT_FOUND', `Service profile '${profileId}' not found`);
+        }
+
+        const status: CaseStatus = input.status ?? existing?.status ?? 'planned';
+        const ticketRef = input.ticketRef !== undefined ? input.ticketRef : (existing?.ticketRef ?? null);
+        const targetMinPct =
+          input.targetMinPct !== undefined ? input.targetMinPct : (existing?.targetMinPct ?? null);
+        const achievedPct =
+          input.achievedPct !== undefined ? input.achievedPct : (existing?.achievedPct ?? null);
+        const achievedMonthlyMinor =
+          input.achievedMonthlyMinor !== undefined
+            ? input.achievedMonthlyMinor
+            : (existing?.achievedMonthlyMinor ?? null);
+        const effectiveValidUntil =
+          input.validUntil !== undefined ? input.validUntil : (existing?.validUntil ?? null);
+        const terms = input.terms ?? existing?.terms.text ?? '';
+
+        let estimatedMonthlySavingsMinor: number;
+        if (input.estimatedMonthlySavingsMinor !== undefined) {
+          estimatedMonthlySavingsMinor = Math.max(0, Math.trunc(input.estimatedMonthlySavingsMinor));
+        } else if (linkedProfile !== null) {
+          if (achievedMonthlyMinor !== null) {
+            estimatedMonthlySavingsMinor = Math.max(
+              0,
+              linkedProfile.baselineMonthlyMinor - Math.trunc(achievedMonthlyMinor),
+            );
+          } else if (achievedPct !== null) {
+            estimatedMonthlySavingsMinor = Math.max(
+              0,
+              Math.round(linkedProfile.baselineMonthlyMinor * (achievedPct / 100)),
+            );
+          } else if (input.kind === 'product_cancellation') {
+            estimatedMonthlySavingsMinor = linkedProfile.baselineMonthlyMinor;
+          } else {
+            estimatedMonthlySavingsMinor = existing?.estimatedMonthlySavingsMinor ?? 0;
+          }
+        } else {
+          estimatedMonthlySavingsMinor = existing?.estimatedMonthlySavingsMinor ?? 0;
+        }
+
+        let channelHistory: ChannelHistoryEntry[];
+        if (existing === null) {
+          channelHistory = [
+            {
+              channel: input.channel,
+              switchedAt: nowIso,
+              ...(input.channelSwitchReason !== undefined
+                ? { reason: input.channelSwitchReason }
+                : {}),
+            },
+          ];
+        } else if (existing.channel !== input.channel) {
+          channelHistory = [
+            ...existing.channelHistory,
+            {
+              channel: input.channel,
+              switchedAt: nowIso,
+              ...(input.channelSwitchReason !== undefined
+                ? { reason: input.channelSwitchReason }
+                : {}),
+            },
+          ];
+        } else {
+          channelHistory = existing.channelHistory;
+        }
+
+        let caseId: string;
+        let created: boolean;
+        if (existing !== null) {
+          caseId = existing.id;
+          created = false;
+          stmtUpdateCase.run(
+            profileId,
+            input.kind,
+            providerSlug,
+            input.channel,
+            JSON.stringify(channelHistory),
+            status,
+            ticketRef,
+            targetMinPct,
+            achievedPct,
+            achievedMonthlyMinor !== null ? Math.trunc(achievedMonthlyMinor) : null,
+            estimatedMonthlySavingsMinor,
+            effectiveValidUntil,
+            terms,
+            nowIso,
+            caseId,
+          );
+        } else {
+          caseId = input.id?.trim() ?? makeOpaqueId('case');
+          created = true;
+          stmtInsertCase.run(
+            caseId,
+            profileId,
+            input.kind,
+            providerSlug,
+            input.channel,
+            JSON.stringify(channelHistory),
+            status,
+            ticketRef,
+            targetMinPct,
+            achievedPct,
+            achievedMonthlyMinor !== null ? Math.trunc(achievedMonthlyMinor) : null,
+            estimatedMonthlySavingsMinor,
+            effectiveValidUntil,
+            terms,
+            nowIso,
+          );
+        }
+
+        // Atomically create a linked bill_verifications task whenever a case enters
+        // `accepted_by_user` (or `verifying_bill` without an existing verification).
+        let verification: BillVerification | null = null;
+        const shouldEnsureVerification =
+          status === 'accepted_by_user' || status === 'verifying_bill';
+
+        if (shouldEnsureVerification) {
+          const existingVerRaw = stmtGetAnyVerificationByCase.get(caseId) as
+            | Record<string, unknown>
+            | undefined;
+          if (existingVerRaw !== undefined) {
+            verification = mapVerificationRow(existingVerRaw);
+          } else {
+            const expectedCheckDate =
+              input.expectedCheckDate ??
+              computeNextBillingCheckDate(todayLocal, linkedProfile?.billingDayOfMonth ?? null);
+
+            let expectedAmountMinor: number;
+            if (achievedMonthlyMinor !== null) {
+              expectedAmountMinor = Math.max(0, Math.trunc(achievedMonthlyMinor));
+            } else if (input.kind === 'product_cancellation' || achievedPct === 100) {
+              expectedAmountMinor = 0;
+            } else if (linkedProfile !== null && achievedPct !== null) {
+              expectedAmountMinor = Math.max(
+                0,
+                Math.round(linkedProfile.baselineMonthlyMinor * (1 - achievedPct / 100)),
+              );
+            } else if (linkedProfile !== null) {
+              expectedAmountMinor = Math.max(
+                0,
+                linkedProfile.baselineMonthlyMinor - estimatedMonthlySavingsMinor,
+              );
+            } else {
+              expectedAmountMinor = 0;
+            }
+
+            const verificationId = makeOpaqueId('ver');
+            stmtInsertVerification.run(
+              verificationId,
+              caseId,
+              expectedCheckDate,
+              expectedAmountMinor,
+            );
+            verification = getVerificationById(verificationId);
+          }
+        }
+
+        const savedCase = getCaseById(caseId);
+        if (savedCase === null) {
+          throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload saved savings case');
+        }
+
+        return {
+          savingsCase: savedCase,
+          created,
+          verification,
+        };
+      });
+    },
+
+    getCaseById,
+
+    listCases(filter): SavingsCase[] {
+      const clauses: string[] = [];
+      const params: SQLInputValue[] = [];
+      if (filter?.profileId !== undefined) {
+        clauses.push('profile_id = ?');
+        params.push(filter.profileId);
+      }
+      if (filter?.providerSlug !== undefined) {
+        clauses.push('provider_slug = ?');
+        params.push(normalizeProviderSlug(filter.providerSlug));
+      }
+      if (filter?.kind !== undefined) {
+        clauses.push('kind = ?');
+        params.push(filter.kind);
+      }
+      if (filter?.channel !== undefined) {
+        clauses.push('channel = ?');
+        params.push(filter.channel);
+      }
+      if (filter?.status !== undefined) {
+        clauses.push('status = ?');
+        params.push(filter.status);
+      } else if (filter?.openOnly === true) {
+        clauses.push(
+          "status IN ('planned','in_progress','awaiting_human','offer_received','accepted_by_user','verifying_bill','disputed')",
+        );
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const limit = Math.max(1, Math.min(500, Math.trunc(filter?.limit ?? 100)));
+      params.push(limit);
+
+      const rows = db
+        .prepare(`SELECT * FROM cases ${where} ORDER BY updated_at DESC, id ASC LIMIT ?`)
+        .all(...params) as Record<string, unknown>[];
+      return rows.map(mapCaseRow);
+    },
+
+    getVerificationById,
+
+    listVerifications(filter): BillVerification[] {
+      const clauses: string[] = [];
+      const params: SQLInputValue[] = [];
+      if (filter?.caseId !== undefined) {
+        clauses.push('case_id = ?');
+        params.push(filter.caseId);
+      }
+      if (filter?.status !== undefined) {
+        clauses.push('status = ?');
+        params.push(filter.status);
+      }
+      if (filter?.dueOnOrBefore !== undefined) {
+        clauses.push('expected_check_date <= ?');
+        params.push(filter.dueOnOrBefore);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const limit = Math.max(1, Math.min(500, Math.trunc(filter?.limit ?? 100)));
+      params.push(limit);
+
+      const rows = db
+        .prepare(
+          `SELECT * FROM bill_verifications ${where} ORDER BY expected_check_date ASC, id ASC LIMIT ?`,
+        )
+        .all(...params) as Record<string, unknown>[];
+      return rows.map(mapVerificationRow);
+    },
+
+    recordBillVerification(input): RecordBillVerificationResult {
+      assertNoSensitiveData(input, 'verification');
+
+      if (!Number.isInteger(input.observedAmountMinor) || input.observedAmountMinor < 0) {
+        throw new AgentSdkError(
+          'ERR_VALIDATION',
+          'observedAmountMinor must be a non-negative integer',
+        );
+      }
+      if (input.verificationId === undefined && input.caseId === undefined) {
+        throw new AgentSdkError(
+          'ERR_VALIDATION',
+          'Either verificationId or caseId must be provided',
+        );
+      }
+
+      const nowIso = new Date(nowMs()).toISOString();
+
+      return agentStore.inTransaction(() => {
+        let verification: BillVerification | null = null;
+        if (input.verificationId !== undefined) {
+          verification = getVerificationById(input.verificationId);
+        } else if (input.caseId !== undefined) {
+          const pendingRaw = stmtGetPendingVerificationByCase.get(input.caseId) as
+            | Record<string, unknown>
+            | undefined;
+          if (pendingRaw !== undefined) {
+            verification = mapVerificationRow(pendingRaw);
+          } else {
+            const anyRaw = stmtGetAnyVerificationByCase.get(input.caseId) as
+              | Record<string, unknown>
+              | undefined;
+            verification = anyRaw !== undefined ? mapVerificationRow(anyRaw) : null;
+          }
+        }
+
+        if (verification === null) {
+          throw new AgentSdkError('ERR_NOT_FOUND', 'Bill verification record not found');
+        }
+
+        const parentCase = getCaseById(verification.caseId);
+        if (parentCase === null) {
+          throw new AgentSdkError(
+            'ERR_NOT_FOUND',
+            `Parent case '${verification.caseId}' for bill verification not found`,
+          );
+        }
+
+        const linkedProfile =
+          parentCase.profileId !== null ? getProfileById(parentCase.profileId) : null;
+
+        const observed = Math.trunc(input.observedAmountMinor);
+        const expected = verification.expectedAmountMinor;
+
+        if (observed > expected) {
+          // Discrepancy detected: automatically open a linked follow-up billing_claim case.
+          let followupCase: SavingsCase;
+          if (verification.followupCaseId !== null) {
+            const existingFollowup = getCaseById(verification.followupCaseId);
+            if (existingFollowup === null) {
+              throw new AgentSdkError('ERR_INTERNAL', 'Linked follow-up case missing');
+            }
+            followupCase = existingFollowup;
+          } else {
+            const followupId = makeOpaqueId('case');
+            const overchargeMinor = observed - expected;
+            const history: ChannelHistoryEntry[] = [
+              {
+                channel: parentCase.channel,
+                switchedAt: nowIso,
+                reason: 'bill_verification_discrepancy',
+              },
+            ];
+            const termsParts = [
+              `Bill discrepancy on case ${parentCase.id}: expected ${expected} minor units, observed ${observed} minor units (overcharge ${overchargeMinor}).`,
+            ];
+            if (parentCase.ticketRef !== null) {
+              termsParts.push(`Original ticket: ${parentCase.ticketRef}.`);
+            }
+            if (input.notes !== undefined && input.notes.trim().length > 0) {
+              termsParts.push(input.notes.trim());
+            }
+
+            stmtInsertCase.run(
+              followupId,
+              parentCase.profileId,
+              'billing_claim',
+              parentCase.providerSlug,
+              parentCase.channel,
+              JSON.stringify(history),
+              'planned',
+              parentCase.ticketRef,
+              null,
+              null,
+              expected,
+              overchargeMinor,
+              parentCase.validUntil,
+              termsParts.join(' '),
+              nowIso,
+            );
+            const loaded = getCaseById(followupId);
+            if (loaded === null) {
+              throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload created billing_claim case');
+            }
+            followupCase = loaded;
+          }
+
+          stmtUpdateVerificationResult.run(
+            observed,
+            'discrepancy_opened',
+            followupCase.id,
+            nowIso,
+            verification.id,
+          );
+          stmtUpdateCaseStatus.run('disputed', nowIso, parentCase.id);
+
+          const updatedVer = getVerificationById(verification.id);
+          const updatedParent = getCaseById(parentCase.id);
+          if (updatedVer === null || updatedParent === null) {
+            throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload updated discrepancy state');
+          }
+
+          return {
+            verification: updatedVer,
+            parentCase: updatedParent,
+            followupCase,
+            savingsEvent: null,
+          };
+        }
+
+        // Verified: observedAmountMinor <= expectedAmountMinor.
+        stmtUpdateVerificationResult.run(
+          observed,
+          'verified',
+          verification.followupCaseId,
+          nowIso,
+          verification.id,
+        );
+        stmtUpdateCaseStatus.run('verified', nowIso, parentCase.id);
+
+        let savingsEvent: SavingsEvent | null;
+        const existingEventRaw = stmtGetSavingsEventByCase.get(parentCase.id) as
+          | Record<string, unknown>
+          | undefined;
+        if (existingEventRaw !== undefined) {
+          savingsEvent = mapSavingsEventRow(existingEventRaw);
+        } else {
+          const currency = (input.currency ?? linkedProfile?.currency ?? 'USD').trim().toUpperCase();
+          const realizedMonthlySavings =
+            linkedProfile !== null
+              ? Math.max(0, linkedProfile.baselineMonthlyMinor - observed)
+              : parentCase.estimatedMonthlySavingsMinor;
+
+          const eventId = makeOpaqueId('sav');
+          stmtInsertSavingsEvent.run(
+            eventId,
+            parentCase.id,
+            parentCase.providerSlug,
+            currency,
+            realizedMonthlySavings,
+            nowIso,
+          );
+          const insertedEventRaw = stmtGetSavingsEventByCase.get(parentCase.id) as
+            | Record<string, unknown>
+            | undefined;
+          savingsEvent = insertedEventRaw !== undefined ? mapSavingsEventRow(insertedEventRaw) : null;
+        }
+
+        const updatedVer = getVerificationById(verification.id);
+        const updatedParent = getCaseById(parentCase.id);
+        if (updatedVer === null || updatedParent === null) {
+          throw new AgentSdkError('ERR_INTERNAL', 'Failed to reload verified bill state');
+        }
+
+        return {
+          verification: updatedVer,
+          parentCase: updatedParent,
+          followupCase: null,
+          savingsEvent,
+        };
+      });
+    },
+
+    listSavingsEvents(limit = 100): SavingsEvent[] {
+      const clamped = Math.max(1, Math.min(500, Math.trunc(limit)));
+      const rows = stmtListSavingsEvents.all(clamped) as Record<string, unknown>[];
+      return rows.map(mapSavingsEventRow);
+    },
+
+    getSavingsSummary(): SavingsSummary {
+      const profileCountRow = db
+        .prepare('SELECT COUNT(*) AS cnt FROM service_profiles')
+        .get() as Record<string, unknown>;
+      const activeOppRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM opportunities WHERE status IN ('discovered','active')")
+        .get() as Record<string, unknown>;
+      const openCaseRow = db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM cases WHERE status IN ('planned','in_progress','awaiting_human','offer_received','accepted_by_user','verifying_bill','disputed')",
+        )
+        .get() as Record<string, unknown>;
+      const verifiedCaseRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM cases WHERE status = 'verified'")
+        .get() as Record<string, unknown>;
+      const pendingVerRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM bill_verifications WHERE status = 'pending'")
+        .get() as Record<string, unknown>;
+      const discrepancyRow = db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM bill_verifications WHERE status = 'discrepancy_opened'",
+        )
+        .get() as Record<string, unknown>;
+
+      const verifiedByCurrencyRows = db
+        .prepare(
+          `SELECT currency, SUM(monthly_savings_minor) AS total_minor, COUNT(*) AS cnt
+           FROM savings_events
+           GROUP BY currency`,
+        )
+        .all() as Record<string, unknown>[];
+
+      const estimatedByCurrencyRows = db
+        .prepare(
+          `SELECT COALESCE(p.currency, 'USD') AS currency,
+                  SUM(c.estimated_monthly_savings_minor) AS total_minor
+           FROM cases c
+           LEFT JOIN service_profiles p ON p.id = c.profile_id
+           WHERE c.status IN ('planned','in_progress','awaiting_human','offer_received','accepted_by_user','verifying_bill','disputed')
+           GROUP BY COALESCE(p.currency, 'USD')`,
+        )
+        .all() as Record<string, unknown>[];
+
+      const currencyMap = new Map<
+        string,
+        {
+          verifiedMonthly: number;
+          estimatedOpenMonthly: number;
+          eventCount: number;
+        }
+      >();
+
+      for (const row of verifiedByCurrencyRows) {
+        const currency = asString(row.currency, 'currency');
+        currencyMap.set(currency, {
+          verifiedMonthly: asNumber(row.total_minor ?? 0, 'total_minor'),
+          estimatedOpenMonthly: 0,
+          eventCount: asNumber(row.cnt ?? 0, 'cnt'),
+        });
+      }
+
+      for (const row of estimatedByCurrencyRows) {
+        const currency = asString(row.currency, 'currency');
+        const est = asNumber(row.total_minor ?? 0, 'total_minor');
+        const existing = currencyMap.get(currency);
+        if (existing !== undefined) {
+          existing.estimatedOpenMonthly += est;
+        } else {
+          currencyMap.set(currency, {
+            verifiedMonthly: 0,
+            estimatedOpenMonthly: est,
+            eventCount: 0,
+          });
+        }
+      }
+
+      let verifiedMonthlySavingsMinor = 0;
+      let estimatedOpenMonthlySavingsMinor = 0;
+      const byCurrency: CurrencySavingsBreakdown[] = [];
+
+      for (const [currency, entry] of [...currencyMap.entries()].sort((a, b) =>
+        a[0].localeCompare(b[0]),
+      )) {
+        verifiedMonthlySavingsMinor += entry.verifiedMonthly;
+        estimatedOpenMonthlySavingsMinor += entry.estimatedOpenMonthly;
+        byCurrency.push({
+          currency,
+          verifiedMonthlySavingsMinor: entry.verifiedMonthly,
+          verifiedAnnualizedSavingsMinor: entry.verifiedMonthly * 12,
+          estimatedOpenMonthlySavingsMinor: entry.estimatedOpenMonthly,
+          eventCount: entry.eventCount,
+        });
+      }
+
+      return {
+        verifiedMonthlySavingsMinor,
+        verifiedAnnualizedSavingsMinor: verifiedMonthlySavingsMinor * 12,
+        estimatedOpenMonthlySavingsMinor,
+        profileCount: asNumber(profileCountRow.cnt, 'cnt'),
+        activeOpportunityCount: asNumber(activeOppRow.cnt, 'cnt'),
+        openCaseCount: asNumber(openCaseRow.cnt, 'cnt'),
+        verifiedCaseCount: asNumber(verifiedCaseRow.cnt, 'cnt'),
+        pendingVerificationCount: asNumber(pendingVerRow.cnt, 'cnt'),
+        discrepancyCount: asNumber(discrepancyRow.cnt, 'cnt'),
+        byCurrency,
+      };
+    },
+  };
+
+  return domainStore;
+}
+
+export function openBillcutterStore(
+  options: OpenAgentStoreOptions & BillcutterStoreOptions,
+): BillcutterStore {
+  const agentStore = openAgentStore({
+    dbPath: options.dbPath,
+    ...(options.lockPath !== undefined ? { lockPath: options.lockPath } : {}),
+    ...(options.busyTimeoutMs !== undefined ? { busyTimeoutMs: options.busyTimeoutMs } : {}),
+  });
+  return createBillcutterStore(agentStore, {
+    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+    ...(options.timezone !== undefined ? { timezone: options.timezone } : {}),
+  });
+}
