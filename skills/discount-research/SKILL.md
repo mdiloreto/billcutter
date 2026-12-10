@@ -23,7 +23,7 @@ This skill works identically across Claude Desktop, OpenCode Desktop, Claude Cod
    - **NEVER** log into, navigate inside, or operate within authenticated homebanking sessions, bank transfer screens, card-management portals, or payment-checkout flows.
    - **NEVER** request, accept, enter, or persist passwords, PINs, OTPs, 2FA codes, security tokens, CVVs, full card numbers, or payment approvals.
    - If a link or popup redirects to an authenticated banking login or prompts for credentials/OTP/payment approval, **STOP immediately**, leave that page, and inform the user.
-   - Never pass credentials or sensitive tokens to `billcutter` MCP tools (`ERR_SECRET_TRIPWIRE` will reject them, and they must never be extracted in the first place).
+   - Never pass credentials or sensitive tokens to `billcutter` MCP tools (`ERR_SENSITIVE_DATA_FORBIDDEN` will reject them, and they must never be extracted in the first place).
 
 ## Domain MCP Tools Used
 
@@ -48,7 +48,7 @@ Works out of the box with zero mail credentials or browser connectors:
    - Strip or omit account numbers, CBU/CVU, national IDs, home addresses, and phone numbers before calling `billcutter_profile_upsert`.
 3. **Public promotion & competitor pricing research**:
    - Inspect official public provider pricing pages, public bank benefit/promotion pages (no login required), and direct competitor new-customer bundle offers in the same country/region.
-   - Record concrete competitor anchors (plan speed/data tier, promo monthly price, promo duration in months, source URL, and observation date) via `billcutter_opportunity_upsert` (`propose` scope) so the separate `discount-negotiate` workflow has verifiable retention leverage.
+   - Record concrete competitor anchors (plan speed/data tier, promo monthly price, promo duration in months, source URL, and observation date) via `billcutter_opportunity_upsert` (`propose` scope) so the separate `billcutter-negotiate` workflow has verifiable retention leverage.
 
 ### Tier 1 — Built-in AI App Connectors + Supervised Desktop Browser
 
@@ -73,7 +73,7 @@ For power users running scheduled background discovery (see `templates/schedules
    - Periodically re-check public bank benefit pages and competitor telecom/service pricing pages for expiring promos and newly announced discounts.
 3. **Structured handoff only**:
    - Write all findings exclusively through `billcutter_profile_upsert` and `billcutter_opportunity_upsert` (`propose` scope).
-   - Never invoke WhatsApp send tools or trigger negotiations automatically; let the deterministic digest or the owner review findings and initiate `discount-negotiate` in a separate session/profile.
+   - Never invoke WhatsApp send tools or trigger negotiations automatically; let the deterministic digest or the owner review findings and initiate `billcutter-negotiate` in a separate `negotiator` session/profile (post-negotiation invoice verification runs later in this `ops` profile via `billcutter-verify`).
 
 ## Execution Steps
 
@@ -87,4 +87,4 @@ For power users running scheduled background discovery (see `templates/schedules
 5. Present a concise summary to the owner:
    - Updated service profiles and upcoming discount expiries.
    - New competitor anchors and promotional opportunities recorded.
-   - Recommended providers to negotiate next (reminding the owner that outbound WhatsApp negotiation runs in a separate, explicitly authorized negotiation session using `discount-negotiate`).
+   - Recommended providers to negotiate next (reminding the owner that outbound WhatsApp negotiation runs in a separate, explicitly authorized `negotiator` session using `billcutter-negotiate`, and post-negotiation statement checks run later in `ops` via `billcutter-verify`).

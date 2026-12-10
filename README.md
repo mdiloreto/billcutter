@@ -1,0 +1,177 @@
+# billcutter
+
+Open-source recurring-bill negotiation, fee-waiver, billing-claim, and promotion-discovery agent built on [`@whatsapp-agents/sdk`](https://github.com/mdiloreto/whatsapp-agents) and [`wa-mcp-gateway`](https://github.com/mdiloreto/wa-mcp-gateway) V1.2.
+
+`billcutter` combines a deterministic, zero-LLM-token local Node.js domain agent (`@billcutter/cost-saver-agent`), a portable cross-client `SKILL.md` pack (for Claude Desktop, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, and Hermes), and declarative zero-PII community playbooks so you can cut recurring telecom, bank, utility, insurance, and subscription bills using your existing AI subscription—with zero custom LLM API keys and strict fail-closed security guardrails.
+
+---
+
+## Ecosystem Architecture (Layer 3 of 3)
+
+The open-source ecosystem is organized into three independent MIT-licensed repositories with strictly acyclic one-way dependencies:
+
+```text
+Layer 1: wa-mcp-gateway        (Domain-agnostic WhatsApp MCP infrastructure & Owner HTTP Bridge)
+            ▲
+            │ MCP V1.2 + Opt-In Owner HTTP Bridge (127.0.0.1:8790)
+            │
+Layer 2: whatsapp-agents       (@whatsapp-agents/sdk, mcp-sync, create-wa-agent, Control Center)
+            ▲
+            │ @whatsapp-agents/sdk + @whatsapp-agents/mcp-sync
+            │
+Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md pack, playbooks)
+```
+
+---
+
+## 4-Stage Cost-Saving Lifecycle
+
+`billcutter` closes the full accountability loop across recurring bills and promotions:
+
+1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 scoped read-only `gwscli`/IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
+2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Four-phase resilient multi-channel workflow that navigates WhatsApp Business Menus (`wa_menu_reply` with deterministic `wa_send_text` fallback on `ERR_UNSUPPORTED_OPERATION`), answers queue keep-alives within bounded mandates, pivots cleanly to `web_chat`, `formal_email`, or `phone_human` when a bot refuses human escalation, and captures written terms + `<CASE_NUMBER>` before owner sign-off.
+3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Runs on the next billing cycle to compare actual invoiced charges against promised tax-inclusive discounts, `$0` waivers, or product cancellations—automatically opening a `planned` `billing_claim` brief whenever a discrepancy is detected.
+4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** Deterministic local SQLite scheduler emits idempotent renewal alerts `N` days (default 15 days) before active discounts expire, overdue next-bill verification alerts, and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
+
+---
+
+## Architecture & Security Boundaries
+
+All components inherit the fail-closed security invariants (I1–I9) from `@whatsapp-agents/sdk` and `wa-mcp-gateway`:
+
+- **Invariant I7 — `ops` vs `negotiator` Split-Profile Isolation:** Discovery (`discount-research`) and invoice verification (`billcutter-verify`) run exclusively in the `ops` profile with **zero** outbound WhatsApp send capability. Outbound provider outreach (`billcutter-negotiate`) runs in a separate `negotiator` profile scoped to a single verified provider alias—preventing prompt injection in untrusted emails, PDFs, or promo banners from triggering WhatsApp messages.
+- **Zero-Credential Tripwire (`ERR_SENSITIVE_DATA_FORBIDDEN`) & Strict Anti-Homebanking Rule:** `billcutter-agent` inspects every write and rejects passwords, PINs, OTPs, CVVs, full 13–19 digit card PANs, or banking secrets with `ERR_SENSITIVE_DATA_FORBIDDEN` before touching SQLite (`wa-mcp-gateway` enforces `ERR_SECRET_TRIPWIRE` on outbound messages). Skills strictly forbid logging into authenticated homebanking portals or touching payment/transfer screens.
+- **Account Role Separation (`bot` vs `personal`, Invariant I8):** Recurring digests, renewal reminders, and `/status` control groups use a dedicated `bot` account by default. Provider negotiations that require your registered line use a `personal` account only under short-lived, single-alias, human-paced mandates with explicit risk warnings.
+- **Human-Approval Hard-Stops (`awaiting_human` & Zero `confirm` Tools, Invariant I2):** `billcutter-agent` registers **zero** confirmation or irreversible-cancellation MCP tools. Skills must pause in `awaiting_human` before any binding plan change, paid add-on, debit enrollment, or service cancellation, backed by `wa-mcp-gateway`'s `pending_approval` step-up inbox.
+- **Loopback-Only Domain MCP (Invariant I1):** `billcutter-agent` binds strictly to `127.0.0.1:8796` (exposing `/mcp` and `/healthz`), rejecting non-loopback `Host` and untrusted `Origin` headers with HTTP `403`.
+
+See [`SECURITY.md`](SECURITY.md) for the full threat model, vulnerability reporting process, and WhatsApp Terms of Service notice.
+
+---
+
+## Quickstart
+
+### Option A — Desktop Tier 1 via Control Center & `mcp-sync`
+
+1. Start `wa-mcp-gateway` V1.2 (with Owner HTTP Bridge on `127.0.0.1:8790`) and `@whatsapp-agents/control-center` (`http://127.0.0.1:8795`) from [`whatsapp-agents`](https://github.com/mdiloreto/whatsapp-agents).
+2. Build and start `billcutter-agent` on loopback `127.0.0.1:8796`:
+
+```bash
+npm ci --ignore-scripts
+npm run build
+BILLCUTTER_HOST=127.0.0.1 BILLCUTTER_PORT=8796 \
+  npx --workspace @billcutter/cost-saver-agent billcutter-cli serve
+```
+
+3. Sync split profiles and portable skills to your AI client(s) with `@whatsapp-agents/mcp-sync` (`--with-skills`):
+
+```bash
+# Isolated ops profile (discovery + verification — zero WhatsApp send)
+npx mcp-sync --profile ops --client claude-desktop,opencode --with-skills --dry-run
+
+# Separate negotiator profile (bounded single-alias WhatsApp outreach)
+npx mcp-sync --profile negotiator --client claude-desktop,opencode --with-skills --dry-run
+```
+
+4. Register `http://127.0.0.1:8796/mcp` (read-only token) in Control Center to monitor tracked services, active cases, pending verifications, and verified savings alongside your WhatsApp mandates and approvals inbox.
+
+### Option B — Local CLI (`billcutter-cli serve`)
+
+```bash
+npm ci --ignore-scripts
+npm run build
+
+# Start loopback Domain MCP server (127.0.0.1:8796/mcp + /healthz) & IANA scheduler
+BILLCUTTER_HOST=127.0.0.1 \
+BILLCUTTER_PORT=8796 \
+BILLCUTTER_DB_PATH=/home/user/.local/share/billcutter/billcutter.sqlite \
+TZ=America/Argentina/Buenos_Aires \
+  node apps/cost-saver-agent/dist/cli.js serve
+```
+
+Verify liveness on loopback:
+
+```bash
+curl -fsS http://127.0.0.1:8796/healthz
+```
+
+---
+
+## Domain MCP Tools & Scopes (11 Tools, Zero `confirm` Tools)
+
+`billcutter-agent` exposes 11 scoped tools on `http://127.0.0.1:8796/mcp`. Per Invariant I2, **zero** `confirm` or irreversible-cancellation tools exist.
+
+| Scope | Tool Name | Purpose |
+| --- | --- | --- |
+| `read` | `billcutter_profile_list` | List tracked banks, cards/tiers, telecom/ISP/utility plans, monthly tax-inclusive costs, active discounts, and renewal dates. |
+| `read` | `billcutter_opportunity_list` | Query discovered promotions, card rebates, retention benchmarks, and competitor pricing offers (externally sourced text wrapped in `{ untrusted: true, text }`). |
+| `read` | `billcutter_case_list` | List open and historical `negotiation`, `fee_waiver`, `billing_claim`, and `product_cancellation` cases with channel transition history and `ticket_ref`. |
+| `read` | `billcutter_verification_list` | List pending, due, overdue, or completed post-negotiation next-bill verification tasks. |
+| `read` | `billcutter_savings_summary` | Return cumulative expected vs. verified monthly and annualized savings across providers. |
+| `read` | `schedule_status` | Inspect deterministic IANA-timezone schedule health, next fire times, and last delivery outcomes. |
+| `propose` | `billcutter_profile_upsert` | Create or update normalized zero-credential recurring service profiles (`ERR_SENSITIVE_DATA_FORBIDDEN` enforced). |
+| `propose` | `billcutter_opportunity_upsert` | Upsert deduplicated promotions, fee increases, and competitor anchors by source tier (`public_web`, `builtin_connector`, `browser_supervised`, `mail_readonly`, `manual`). |
+| `propose` | `billcutter_case_upsert` | Create or update savings cases across channels (`whatsapp`, `web_chat`, `formal_email`, `phone_human`), scheduling next-bill verification and T-15 renewal reminders on `accepted_by_user`. |
+| `propose` | `billcutter_verification_record` | Record `verified` or `discrepancy` outcomes for next-bill checks with actual billed tax-inclusive amount and sanitized evidence notes. |
+| `notify` | `billcutter_digest_enqueue` | Enqueue an idempotent renewal reminder, verification alert, or benefit digest to the configured Notification Sink. |
+
+---
+
+## Portable Skills (`skills/`)
+
+Standard `SKILL.md` packages compatible with Claude Desktop, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, and Hermes:
+
+| Skill | Path | Required Profile (I7) | Role |
+| --- | --- | --- | --- |
+| `discount-research` | [`skills/discount-research/SKILL.md`](skills/discount-research/SKILL.md) | `ops` (zero WhatsApp send) | 3-tier progressive discovery of recurring bills, fee increases, bank/card promos, and competitor pricing anchors. |
+| `billcutter-negotiate` | [`skills/billcutter-negotiate/SKILL.md`](skills/billcutter-negotiate/SKILL.md) | `negotiator` (bounded mandate) | 4-phase resilient WhatsApp Business Menu escalation, multi-channel pivot (`web_chat`, `formal_email`, `phone_human`), tactical counter-offer, and written-terms closure. |
+| `billcutter-verify` | [`skills/billcutter-verify/SKILL.md`](skills/billcutter-verify/SKILL.md) | `ops` (zero WhatsApp send) | Post-negotiation next-bill verification comparing new invoices/statements against promised terms and opening discrepancy `billing_claim` briefs. |
+
+---
+
+## Community Playbooks (`playbooks/`)
+
+Provider menus, business hours, local-language escalation scripts, and fallback channels live in declarative Markdown files with validated YAML frontmatter—completely decoupled from TypeScript code:
+
+| Country | Provider | Playbook | Primary Routing |
+| --- | --- | --- | --- |
+| `ar` | Movistar Argentina | [`playbooks/ar/movistar.md`](playbooks/ar/movistar.md) | Verified WhatsApp Business Menu + human retention escalation |
+| `ar` | Banco Galicia | [`playbooks/ar/galicia.md`](playbooks/ar/galicia.md) | Verified WhatsApp Business Menu + fee-waiver retention desk |
+| `ar` | Banco Santander Argentina | [`playbooks/ar/santander.md`](playbooks/ar/santander.md) | Verified WhatsApp + tier-specialist pushback / `Superlínea` pivot |
+| `ar` | Banco Comafi | [`playbooks/ar/comafi.md`](playbooks/ar/comafi.md) | Multi-channel pivot to supervised `web_chat` + formal BCRA `formal_email` |
+| `ar` | ICBC Argentina | [`playbooks/ar/icbc.md`](playbooks/ar/icbc.md) | Verified WhatsApp + structured phone-retention pivot |
+| `uy` | Banco Itaú Uruguay | [`playbooks/uy/itau-uy.md`](playbooks/uy/itau-uy.md) | Verified WhatsApp + fee-waiver / downgrade checklist |
+
+Want to add a provider in your country? Copy [`playbooks/TEMPLATE.md`](playbooks/TEMPLATE.md) and follow [`CONTRIBUTING.md`](CONTRIBUTING.md)—zero TypeScript edits required.
+
+---
+
+## Deployment & Scheduling Options
+
+- **Hardened Docker Compose (`deploy/compose.billcutter.yaml`):** Non-root UID/GID `10001:10001`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `network_mode: host` with `BILLCUTTER_HOST` strictly pinned to `127.0.0.1`, `/healthz` healthcheck, and local SQLite persistence volume.
+- **Hardened Linux `systemd` service (`deploy/systemd/billcutter-agent.service`):** Dedicated `billcutter` user, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `UMask=0077`, and loopback-only binding.
+- **OS & AI-Client Schedule Templates (`templates/schedules/`):** Zero-token Linux `systemd` timers, macOS `launchd` plists, Windows Task Scheduler XML, plus isolated `ops`-profile weekly discovery templates for Claude Desktop and OpenCode. See [`templates/schedules/README.md`](templates/schedules/README.md).
+
+---
+
+## Development & Verification
+
+```bash
+npm ci --ignore-scripts
+npm run check:pii
+npm run lint:playbooks
+npm run lint:schedules
+npm run build
+npm run typecheck
+npm run lint
+npm test
+```
+
+---
+
+## Community & License
+
+- Code of Conduct: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+- Contributing Playbooks: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- Security Policy: [`SECURITY.md`](SECURITY.md)
+- License: MIT — see [`LICENSE`](LICENSE).
