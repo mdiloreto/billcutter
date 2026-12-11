@@ -11,7 +11,7 @@
 3. **Revisa la próxima factura.** Compara el importe cobrado con lo acordado, incluidos los impuestos. Si hay una diferencia, Billcutter prepara un reclamo.
 4. **Recibe un aviso antes del vencimiento.** El programador local te recuerda renovar los descuentos con 15 días de anticipación por defecto y lleva el seguimiento del ahorro esperado y verificado.
 
-El agente guarda el seguimiento en SQLite en tu equipo. Puedes usar tu cliente de IA compatible sin configurar una clave de API de un modelo. El programador local funciona sin consumir tokens. Tú apruebas los cambios de plan, las cancelaciones y otros compromisos. Billcutter bloquea el registro de contraseñas, códigos de verificación y números completos de tarjeta.
+El agente guarda el seguimiento en SQLite en tu equipo. Puedes usar tu cliente de IA compatible sin configurar una clave de API de un modelo. El programador local funciona sin consumir tokens. Tú apruebas los cambios de plan, las cancelaciones y otros compromisos. El agente rechaza patrones de datos sensibles. Evita incluir contraseñas, códigos de verificación y datos de tarjetas en tus registros.
 
 ## Guías de atención en Latinoamérica
 
@@ -24,15 +24,15 @@ Las guías proporcionan rutas de atención, frases para pedir una revisión del 
 
 ## Prueba el agente local
 
-Con Node.js 24 o posterior, ejecuta estos comandos desde el repositorio.
+Con Node.js 24 o posterior y OpenSSL, ejecuta estos comandos desde el repositorio. El comando de arranque genera un token local de solo lectura para MCP.
 
 ```bash
 npm ci --ignore-scripts
 npm run build
-node apps/cost-saver-agent/dist/cli.js serve
+BILLCUTTER_READ_TOKEN="$(openssl rand -hex 32)" node apps/cost-saver-agent/dist/cli.js serve
 ```
 
-Comprueba que el agente responde en tu equipo.
+Con el agente en ejecución, comprueba que responde desde otra terminal.
 
 ```bash
 curl -fsS http://127.0.0.1:8796/healthz
