@@ -43,6 +43,8 @@ Covers maintenance-fee (`mantenimiento de paquete / cuenta`) retention and packa
 
 ## Negotiation Anchors
 
+- **Separate the waiver from past charges**: Ask which billing months the waiver covers, when it first appears on the statement, and what remains payable from prior months. Ask about any prior-charge refund separately and treat it as unresolved until confirmed.
+
 - **Primary ask — 100% maintenance fee waiver (6–12 months) with zero new paid products**: Request a full 100% maintenance-fee waiver for 6 to 12 months **without** adding paid insurance, investment bundles, or new fee-bearing products.
 - **Alternative ask — Unbundling / downgrade quote**: If a 100% waiver is refused or conditioned on unacceptable spend/product requirements, ask for a written quote for downgrading to a lower-tier package or unbundling to standalone basic products.
 - **Impact transparency check**: Before considering any downgrade or unbundling, explicitly ask in writing which **credit cards, credit limits, active installments (`cuotas vigentes`), debit/USD accounts, or benefits** would be modified, reduced, or closed.
@@ -53,7 +55,7 @@ Covers maintenance-fee (`mantenimiento de paquete / cuenta`) retention and packa
 
 Before escalating an offer to the owner for approval, capture in writing and log via `billcutter_case_upsert`:
 
-- [ ] Written case / management number (`<CASE_NUMBER>`)
+- [ ] Written case / management number (`<CASE_NUMBER>`). If issued only after application, tell the owner before approval and request it with written confirmation after approved acceptance.
 - [ ] Exact final monthly maintenance fee **including VAT and all taxes** (both current fee and proposed waived/downgraded fee)
 - [ ] Exact waiver percentage (e.g., 100%) and duration (start date and expiry date, targeting 6–12 months)
 - [ ] Exact conditions attached (confirming zero new paid insurance/products, or listing any required debit/spend conditions explicitly)

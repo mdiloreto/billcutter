@@ -79,7 +79,7 @@ Execute only inside the provider's playbook `businessHours` and only after the o
 
 ### Phase 3 — Multi-Channel Pivot
 
-Pivot cleanly whenever the provider playbook OR live conversation evidence shows the WhatsApp bot refuses to escalate to a human advisor (for example, Santander redirecting to Online Banking web chat / `Superlínea`, Comafi requiring web chat + formal BCRA email, or ICBC restricting retention waivers to phone):
+Pivot cleanly whenever the provider playbook OR live conversation evidence shows WhatsApp cannot reach an advisor who can resolve the request (for example, Santander redirecting to Online Banking web chat / `Superlínea`, Comafi requiring web chat + formal BCRA email, or ICBC restricting retention waivers to phone):
 
 1. **Stop retrying WhatsApp immediately**—never spam a non-escalating bot or burn mandate budget in loops.
 2. **Record the channel transition**: Hand off the next `channel`, `channelSwitchReason`, and any `ticketRef` to `ops` using the existing case ID so the ledger preserves its history.
@@ -95,7 +95,13 @@ Pivot cleanly whenever the provider playbook OR live conversation evidence shows
 
 ### Phase 4 — Tactical Multi-Round Counter-Offer & Closure
 
-Once engaged with a human retention/billing advisor (via WhatsApp, supervised `web_chat`, or owner-relayed turns):
+Once engaged with a human retention/billing advisor (via WhatsApp, supervised `web_chat`, or owner-relayed turns), draft one response to the latest message and wait for the next turn. Keep the automated queue persistence loop off.
+
+- **Advisor is checking:** Give them time. If the chat goes quiet beyond the agreed wait and the owner authorizes a check-in, draft one short follow-up during business hours within the active mandate. Do not repeat it on a timer or reopen the chat if the owner asks to stop.
+- **Weak offer:** Make one concrete counteroffer grounded in the actual fee, the owner's priorities, or a verified alternative. For a fiber and mobile bundle: *"Prefiero quedarme con los dos servicios. ¿Podés mejorar el descuento de Fibra por mantener ambos y confirmarme el total final con impuestos?"*
+- **Evasion or repeated redirect:** Acknowledge what the advisor said, state the unresolved issue and ask for a specific next step. When supported by the conversation and the owner's instructions, express frustration about the situation without blaming the advisor: *"Me molesta haber explicado el cobro varias veces y seguir sin una respuesta. ¿Podés derivarme al área de bonificaciones o indicarme cómo dejar el reclamo por escrito?"* Keep the tone firm, without insults, threats, invented facts or bluffing about cancellation.
+- **Definitive refusal or unavailable channel:** Ask for the written reason, a case reference if available, and the official channel or team that can resolve it. Record the handoff and stop sending in that chat. Only open a formal complaint if the owner has authorized that action.
+- **Offer on the table:** Resolve the missing terms one at a time. For bundles, confirm each service's discount, the combined tax-inclusive total, whether additional credits are already included, the effect of list-price increases, and the first bill with the offer. Ask the advisor to leave the offer pending while the owner decides.
 
 1. **Non-binding consultation frame**: State clearly upfront—*"Es solo consulta para evaluarlo con calma; por favor no aplicar cambios todavía"* (consult only, do not apply changes yet).
 2. **Anchor with competitor price & tenure**: Present the verified competitor comparable offer (speed/tier/bundle, promo price, duration) or customer tenure cleanly and politely without aggression.
@@ -105,7 +111,7 @@ Once engaged with a human retention/billing advisor (via WhatsApp, supervised `w
    - Audit existing bundle credits so a new discount does not silently cancel an active convergent/loyalty credit.
 4. **Collect the complete Written-Terms Checklist**:
    Before asking the owner for final sign-off, obtain and verify in writing:
-   - [ ] Written claim, ticket, or management reference (`ticket_ref` / `gestionId` / `<CASE_NUMBER>`)
+   - [ ] Written claim, ticket, or management reference (`ticket_ref` / `gestionId` / `<CASE_NUMBER>`). If the provider issues it only after applying the offer, tell the owner before approval and request it with written confirmation after approved acceptance.
    - [ ] Exact final **tax-inclusive** monthly/annual amount (`final con impuestos incluidos`)
    - [ ] Discount/waiver percentage, duration (months), and exact start/end dates
    - [ ] Qualifying conditions (spend/balance/autopay thresholds or explicit confirmation of zero extra paid products) and list-price adjustment rules
@@ -115,5 +121,6 @@ Once engaged with a human retention/billing advisor (via WhatsApp, supervised `w
    - Hand off the `awaiting_human` update to `ops` and present the written offer, terms, and estimated savings over the confirmed discount period to the owner.
    - **Never** confirm binding acceptance, debit enrollment, or irreversible cancellation without the owner's explicit confirmation (backed by `wa-mcp-gateway` `pending_approval` step-up).
 6. **Persist closure & automatic next-bill verification**:
-   - Once the owner confirms acceptance, hand off `status: accepted_by_user`, `ticketRef`, `achievedMonthlyMinor` in the profile currency, `validUntil`, and `expectedCheckDate` if known. Include the start date and sanitized written conditions in `terms`.
+   - After explicit owner approval, send acceptance on WhatsApp only through the authorized gateway approval flow. In authenticated web chat, the owner sends the acceptance and relays the written provider response. Wait for written confirmation that the agreed terms were applied. Keep the case in `awaiting_human` while application is unconfirmed. If the confirmed terms differ, return to the owner for approval.
+   - Once application is confirmed, hand off `status: accepted_by_user`, `achievedMonthlyMinor` in the profile currency, `validUntil`, and `expectedCheckDate` if known. Include the start date and sanitized written conditions in `terms`. Request the management reference if still missing, include `ticketRef` when available, and note in `terms` if the reference is pending.
    - In `ops`, confirm the case update returned a linked next-bill verification task. Load the existing profile and call `billcutter_profile_upsert` with its `id` and the confirmed `discountExpiresOn`. Carry over its other values unless they need updating, including `activeDiscountPct`, `billingDayOfMonth`, and `notes.text` as the `notes` input.
