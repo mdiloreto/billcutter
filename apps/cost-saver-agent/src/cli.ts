@@ -365,6 +365,9 @@ export function resolveServeOptionsFromEnv(
   const allowedParticipants = parseCsvEnv(env, 'BILLCUTTER_ALLOWED_PARTICIPANT_ALIAS_IDS');
   const pullAliasIds = parseCsvEnv(env, 'BILLCUTTER_PULL_ALIAS_IDS');
   const notifyAccountId = readEnvTrimmed(env, 'BILLCUTTER_NOTIFY_ACCOUNT_ID');
+  if (gateway !== undefined && readEnvTrimmed(env, 'BILLCUTTER_PULL_ALIAS_IDS') !== undefined && pullAliasIds === undefined) {
+    throw new AgentSdkError('ERR_VALIDATION', 'BILLCUTTER_PULL_ALIAS_IDS must contain at least one alias.');
+  }
 
   const commands =
     gateway !== undefined && notifyAccountId !== undefined && allowedParticipants !== undefined
@@ -394,7 +397,15 @@ export function resolveServeOptionsFromEnv(
       listenPort,
       tokens,
     },
-    ...(gateway !== undefined ? { gateway } : {}),
+    ...(gateway !== undefined
+      ? {
+          gateway,
+          capabilityGate: {
+            mode: 'strict',
+            ...(pullAliasIds !== undefined ? { expectedReadAliasIds: pullAliasIds } : {}),
+          },
+        }
+      : {}),
     ...(commands !== undefined ? { commands } : {}),
     logger: createAgentLogger(DEFAULT_AGENT_ID, logLevel),
   };
@@ -511,7 +522,14 @@ export async function runCli(
   try {
     const serveOptions = resolveServeOptionsFromEnv(env);
     const agent = createBillcutterAgent(serveOptions);
-    const started = await agent.start();
+    const started = await agent.start().catch(async (err: unknown) => {
+      await agent.stop();
+      if (serveOptions.gateway !== undefined) {
+        const prefix = isAgentSdkError(err) ? `[${err.code}] ` : '';
+        throw new Error(`${prefix}Check the gateway configuration and the reactive token alias scope.`, { cause: err });
+      }
+      throw err;
+    });
 
     agent.logger.info(
       {

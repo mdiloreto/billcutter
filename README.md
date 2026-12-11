@@ -60,6 +60,8 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model, vulnerability report
 
 Before starting the agent with either option, run `export BILLCUTTER_READ_TOKEN="$(openssl rand -hex 32)"` in the same shell to generate a local read-only MCP token. Configure the required scope tokens before connecting MCP clients.
 
+For CLI deployments that set `WA_GATEWAY_URL`, use a reactive gateway token with an explicit read alias scope. When you set `BILLCUTTER_PULL_ALIAS_IDS`, the token's read aliases must match that comma-separated set exactly. The CLI checks the scope before serving MCP or starting gateway loops.
+
 ### Option A — Desktop Tier 1 via Control Center & `mcp-sync`
 
 1. Start `wa-mcp-gateway` V1.2 (with Owner HTTP Bridge on `127.0.0.1:8790`) and `@whatsapp-agents/control-center` (`http://127.0.0.1:8795`) from [`whatsapp-agents`](https://github.com/mdiloreto/whatsapp-agents).

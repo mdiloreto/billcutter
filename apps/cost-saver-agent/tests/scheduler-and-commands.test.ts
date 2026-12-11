@@ -555,6 +555,22 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     expect(agent.isReady()).toBe(false);
   });
 
+  it('requires explicit read aliases when the CLI enables a gateway', () => {
+    const env = { BILLCUTTER_READ_TOKEN: 'TOKEN_CLI_READ_01' };
+    expect(resolveServeOptionsFromEnv(env).capabilityGate).toBeUndefined();
+    expect(resolveServeOptionsFromEnv({ ...env, WA_GATEWAY_URL: '  ' }).capabilityGate).toBeUndefined();
+
+    const withGateway = { ...env, WA_GATEWAY_URL: 'http://127.0.0.1:8788/mcp' };
+    expect(resolveServeOptionsFromEnv(withGateway).capabilityGate).toEqual({ mode: 'strict' });
+    expect(() => resolveServeOptionsFromEnv({ ...withGateway, BILLCUTTER_PULL_ALIAS_IDS: ', ,' })).toThrow(
+      'BILLCUTTER_PULL_ALIAS_IDS must contain at least one alias.',
+    );
+    expect(
+      resolveServeOptionsFromEnv({ ...withGateway, BILLCUTTER_PULL_ALIAS_IDS: ' qa-one, qa-two ' })
+        .capabilityGate,
+    ).toEqual({ mode: 'strict', expectedReadAliasIds: ['qa-one', 'qa-two'] });
+  });
+
   it('supports CLI argument parsing, loopback host enforcement, and --help / digest commands', async () => {
     expect(parseCliArgs(['serve'])).toEqual({ command: 'serve', checkExpiries: false });
     expect(parseCliArgs(['digest', '--check-expiries', '--provider', 'movistar'])).toEqual({
