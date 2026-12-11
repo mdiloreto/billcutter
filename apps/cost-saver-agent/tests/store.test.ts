@@ -26,6 +26,25 @@ const comparison = {
   comparisonEvidence: 'Previous invoice, June billing period',
 } as const;
 
+const juneEvidence = {
+  currency: 'ARS',
+  periodStart: '2026-05-16',
+  periodEnd: '2026-06-15',
+  cadence: 'monthly',
+  observedInvoiceRef: 'invoice-jun',
+  comparisonInvoiceRef: 'comparison-jun',
+  observedAmountMinor: 500,
+  comparisonAmountMinor: 1000,
+  complete: true,
+} as const;
+const julyEvidence = {
+  ...juneEvidence,
+  periodStart: '2026-06-16',
+  periodEnd: '2026-07-15',
+  observedInvoiceRef: 'invoice-jul',
+  comparisonInvoiceRef: 'comparison-jul',
+} as const;
+
 describe('BillcutterStore', () => {
   it('upserts, deduplicates by natural key, lists, and wraps untrusted notes on service profiles', () => {
     let clock = Date.parse('2026-06-01T12:00:00.000Z');
@@ -727,6 +746,7 @@ describe('BillcutterStore', () => {
       const oldSchema = new DatabaseSync(dbPath);
       try {
         oldSchema.exec(`
+          DROP TABLE savings_evidence;
           ALTER TABLE bill_verifications DROP COLUMN comparison_amount_minor;
           ALTER TABLE bill_verifications DROP COLUMN comparison_evidence_untrusted;
         `);
@@ -764,6 +784,9 @@ describe('BillcutterStore', () => {
         expect(migrated.listSavingsEvents()).toHaveLength(2);
         expect(migrated.listSavingsEvents()).toContainEqual(modernEvent);
         expect(migrated.listSavingsEvents()).toContainEqual(legacyEvent);
+        expect(migrated.getSavingsReport()).toMatchObject({
+          version: 2, evidenceCount: 0, byCurrency: [],
+        });
       } finally {
         migrated.close();
       }
@@ -798,6 +821,208 @@ describe('BillcutterStore', () => {
         legacyByCurrency: [{ currency, monthlySavingsMinor: amount, eventCount: 1 }],
       });
       expect(store.listSavingsEvents()).toEqual([storedEvent]);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe('Billcutter savings evidence', () => {
+  const evidenceProfileInput = { ...comparisonProfileInput, id: 'evidence-service' } as const;
+
+  it('deduplicates across cases and projects two consecutive cycles once per stable profile', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { profile: otherProfile } = store.upsertProfile({
+        ...evidenceProfileInput, id: 'office-service', planLabel: 'Office internet',
+      });
+      const acceptedInput = { ...comparisonCaseInput, profileId: profile.id, validUntil: '2026-07-31' };
+      const { savingsCase: first, verification } = store.upsertCase({ ...acceptedInput, id: 'evidence-case' });
+      const { savingsCase: duplicateCase } = store.upsertCase({
+        ...acceptedInput, id: 'duplicate-case', validUntil: '2026-12-31',
+      });
+      const { savingsCase: otherCase } = store.upsertCase({
+        ...acceptedInput, id: 'office-case', profileId: otherProfile.id,
+      });
+      const firstInput = { ...juneEvidence, caseId: first.id, notes: 'Tax-inclusive invoice reviewed' };
+      const initial = store.recordSavingsEvidence(firstInput);
+      expect(initial).toMatchObject({ created: true, conflict: false, evidence: { caseId: first.id } });
+      expect(store.recordSavingsEvidence(firstInput)).toEqual({ ...initial, created: false });
+      expect(store.recordSavingsEvidence({ ...firstInput, caseId: duplicateCase.id })).toEqual({
+        ...initial, created: false,
+      });
+      expect(store.getSavingsReport({ asOfDate: '2026-06-15' }).byCurrency).toEqual([{
+        currency: 'ARS', evidenceCount: 1, conflictCount: 0, incompleteCount: 0,
+        realizedSavingsMinor: 500, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0,
+      }]);
+
+      expect(store.recordSavingsEvidence({ ...firstInput, caseId: otherCase.id }).created).toBe(true);
+      const july = store.recordSavingsEvidence({ ...julyEvidence, caseId: first.id });
+      expect(store.recordSavingsEvidence({ ...julyEvidence, caseId: duplicateCase.id })).toEqual({
+        ...july, created: false,
+      });
+      expect(store.getSavingsReport({ asOfDate: '2026-07-31' }).byCurrency).toEqual([{
+        currency: 'ARS', evidenceCount: 3, conflictCount: 0, incompleteCount: 0,
+        realizedSavingsMinor: 1500, projectedMonthlySavingsMinor: 500, projectedAnnualizedSavingsMinor: 6000,
+      }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-08-01' }).byCurrency).toMatchObject([{
+        realizedSavingsMinor: 1500, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0,
+      }]);
+      expect(store.getCaseById(first.id)).toEqual(first);
+      expect(store.listVerifications({ caseId: first.id })).toEqual([verification]);
+      expect(store.listSavingsEvents()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('stores partial notes and suppresses older projections when newer regular evidence is incomplete or conflicted', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { savingsCase: accepted } = store.upsertCase({
+        ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id, validUntil: '2026-12-31',
+      });
+      const caseId = accepted.id;
+      store.recordSavingsEvidence({ ...juneEvidence, caseId });
+      store.recordSavingsEvidence({ ...julyEvidence, caseId });
+      const august = {
+        ...julyEvidence, caseId, periodStart: '2026-07-16', periodEnd: '2026-08-15',
+        observedInvoiceRef: 'invoice-aug', comparisonInvoiceRef: 'comparison-aug',
+      };
+      const partial = store.recordSavingsEvidence({ ...august, complete: false, notes: 'One page missing' });
+      expect(partial.evidence.notes).toEqual({ untrusted: true, text: 'One page missing' });
+      expect(store.getSavingsReport({ asOfDate: '2026-08-14' }).byCurrency).toMatchObject([{
+        evidenceCount: 2, realizedSavingsMinor: 1000, projectedMonthlySavingsMinor: 500,
+      }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-08-15' }).byCurrency).toMatchObject([{
+        evidenceCount: 3, incompleteCount: 1, conflictCount: 0,
+        realizedSavingsMinor: 1000, projectedMonthlySavingsMinor: 0,
+      }]);
+      const conflict = store.recordSavingsEvidence({ ...august, notes: 'Coverage is disputed' });
+      expect(conflict).toMatchObject({
+        created: true, conflict: true, evidence: { notes: { untrusted: true, text: 'Coverage is disputed' } },
+      });
+      expect(store.recordSavingsEvidence({ ...august, complete: false, notes: 'One page missing' }))
+        .toEqual({ ...partial, created: false, conflict: true });
+      expect(store.getSavingsReport({ asOfDate: '2026-08-15' }).byCurrency).toMatchObject([{
+        evidenceCount: 4, incompleteCount: 1, conflictCount: 2,
+        realizedSavingsMinor: 1000, projectedMonthlySavingsMinor: 0,
+      }]);
+      const alternate = store.recordSavingsEvidence({
+        ...julyEvidence, caseId, periodStart: '2026-07-15', periodEnd: '2026-07-15',
+        observedInvoiceRef: 'other-invoice', cadence: 'one_time',
+      });
+      expect(alternate.conflict).toBe(true);
+      expect(store.getSavingsReport({ asOfDate: '2026-07-15' }).byCurrency).toMatchObject([{
+        evidenceCount: 3, conflictCount: 2, realizedSavingsMinor: 500, projectedMonthlySavingsMinor: 0,
+      }]);
+      const reused = store.recordSavingsEvidence({
+        ...juneEvidence, caseId, periodStart: '2026-09-01', periodEnd: '2026-09-30',
+      });
+      expect(reused.conflict).toBe(true);
+      expect(store.getSavingsReport({ asOfDate: '2026-09-30' })).toMatchObject({
+        evidenceCount: 6, conflictCount: 6, incompleteCount: 1,
+        byCurrency: [{ realizedSavingsMinor: 0, projectedMonthlySavingsMinor: 0 }],
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('reports annual and one-time evidence in cycle units with separate currencies and frozen terms', () => {
+    const store = openBillcutterStore({
+      dbPath: ':memory:', timezone: 'America/Argentina/Buenos_Aires',
+      nowMs: () => Date.parse('2026-06-02T01:00:00Z'),
+    });
+    try {
+      const { profile } = store.upsertProfile({
+        ...evidenceProfileInput, currency: 'USD', discountExpiresOn: '2026-12-31',
+      });
+      const initial = {
+        ...comparisonCaseInput, id: 'annual-evidence-case', status: 'closed',
+        profileId: profile.id, validUntil: '2026-06-01',
+      } as const;
+      const { savingsCase: annual } = store.upsertCase(initial);
+      store.recordSavingsEvidence({
+        ...juneEvidence, caseId: annual.id, currency: 'USD', cadence: 'annual',
+        periodStart: '2025-06-02', periodEnd: '2026-06-01', observedAmountMinor: 7200, comparisonAmountMinor: 12000,
+      });
+      store.upsertCase({ ...initial, validUntil: '2027-06-01' });
+      store.db.prepare('UPDATE service_profiles SET provider_slug = ? WHERE id = ?').run('renamed', profile.id);
+      const { profile: local } = store.upsertProfile({
+        ...evidenceProfileInput, id: 'other-service', providerSlug: 'other-service',
+      });
+      const { savingsCase: oneTime } = store.upsertCase({
+        ...initial, id: 'one-time-evidence-case', profileId: local.id,
+        providerSlug: local.providerSlug, validUntil: '2026-12-31',
+      });
+      store.recordSavingsEvidence({
+        ...juneEvidence, caseId: oneTime.id, cadence: 'one_time',
+        periodStart: '2026-06-01', periodEnd: '2026-06-01',
+      });
+      expect(store.getSavingsReport()).toMatchObject({
+        asOfDate: '2026-06-01',
+        byCurrency: [
+          { currency: 'ARS', realizedSavingsMinor: 500, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0 },
+          { currency: 'USD', realizedSavingsMinor: 4800, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 4800 },
+        ],
+      });
+      expect(store.getSavingsReport({ providerSlug: 'Example ISP' }).byCurrency).toMatchObject([
+        { currency: 'USD', realizedSavingsMinor: 4800 },
+      ]);
+      expect(store.getSavingsReport({ providerSlug: 'renamed' }).byCurrency).toEqual([]);
+      expect(store.getSavingsReport({ asOfDate: '2026-06-02', providerSlug: 'example-isp' }).byCurrency)
+        .toMatchObject([{ projectedAnnualizedSavingsMinor: 0, realizedSavingsMinor: 4800 }]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('rejects complete daily spans labeled monthly or annual without blocking short partial evidence', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { savingsCase } = store.upsertCase({ ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id });
+      const oneDay = { ...juneEvidence, caseId: savingsCase.id, periodEnd: juneEvidence.periodStart };
+      expect(() => store.recordSavingsEvidence(oneDay)).toThrow('must cover 28 to 31 days');
+      expect(() => store.recordSavingsEvidence({ ...oneDay, cadence: 'annual' })).toThrow('must cover 365 or 366 days');
+      expect(store.recordSavingsEvidence({ ...oneDay, complete: false }).created).toBe(true);
+      expect(store.getSavingsReport({ asOfDate: '2026-06-15' })).toMatchObject({
+        evidenceCount: 1, incompleteCount: 1, byCurrency: [{ realizedSavingsMinor: 0 }],
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('requires consecutive monthly periods with the same difference', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { savingsCase } = store.upsertCase({
+        ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id, validUntil: '2026-12-31',
+      });
+      const first = { ...juneEvidence, caseId: savingsCase.id };
+      store.recordSavingsEvidence(first);
+      store.recordSavingsEvidence({
+        ...first, periodStart: '2026-07-01', periodEnd: '2026-07-31', observedInvoiceRef: 'invoice-jul',
+      });
+      const august = {
+        ...first, periodStart: '2026-08-01', periodEnd: '2026-08-31',
+        observedInvoiceRef: 'invoice-aug', observedAmountMinor: 600,
+      };
+      store.recordSavingsEvidence(august);
+      store.recordSavingsEvidence({
+        ...august, periodStart: '2026-09-01', periodEnd: '2026-09-30', observedInvoiceRef: 'invoice-sep',
+      });
+      expect(store.getSavingsReport({ asOfDate: '2026-07-31' }).byCurrency)
+        .toMatchObject([{ projectedMonthlySavingsMinor: 0 }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-08-31' }).byCurrency)
+        .toMatchObject([{ projectedMonthlySavingsMinor: 0 }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-09-30' }).byCurrency)
+        .toMatchObject([{ realizedSavingsMinor: 1800, projectedMonthlySavingsMinor: 400 }]);
     } finally {
       store.close();
     }

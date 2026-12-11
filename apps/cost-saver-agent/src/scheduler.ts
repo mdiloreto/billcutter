@@ -38,6 +38,8 @@ import {
   type BillVerification,
   type Opportunity,
   type SavingsCase,
+  type SavingsReport,
+  type SavingsReportAmount,
   type ServiceProfile,
 } from './store.js';
 
@@ -144,6 +146,37 @@ export interface DispatchDigestResult {
 export function formatMinorAmount(minor: number, currency: string): string {
   const major = (minor / 100).toFixed(2);
   return `${currency.toUpperCase()} ${major}`;
+}
+
+function formatSavingsReportAmount(amount: SavingsReportAmount, currency: string): string {
+  return typeof amount === 'number' ? formatMinorAmount(amount, currency) : `${currency} ${amount} minor units`;
+}
+
+export function renderSavingsReportLines(report: SavingsReport): string[] {
+  if (report.evidenceCount === 0) {
+    return ['Realized savings: no billing evidence recorded.'];
+  }
+
+  const realized = report.byCurrency.map((entry) =>
+    formatSavingsReportAmount(entry.realizedSavingsMinor, entry.currency),
+  );
+  const lines = [`Realized savings: ${realized.join(' | ')}`];
+  const monthly = report.byCurrency
+    .filter((entry) => entry.projectedMonthlySavingsMinor !== 0)
+    .map((entry) => `${formatSavingsReportAmount(entry.projectedMonthlySavingsMinor, entry.currency)}/mo`);
+  const annual = report.byCurrency
+    .filter((entry) => entry.projectedAnnualizedSavingsMinor !== 0)
+    .map((entry) => `${formatSavingsReportAmount(entry.projectedAnnualizedSavingsMinor, entry.currency)}/yr`);
+  if (monthly.length > 0) {
+    lines.push(`Projected monthly savings: ${monthly.join(' | ')}`);
+  }
+  lines.push(annual.length > 0
+    ? `Projected annualized savings: ${annual.join(' | ')}`
+    : 'Active savings projection: none.');
+  if (report.conflictCount > 0 || report.incompleteCount > 0) {
+    lines.push(`Billing evidence requiring review: ${report.conflictCount} conflicting | ${report.incompleteCount} incomplete`);
+  }
+  return lines;
 }
 
 /**
@@ -635,19 +668,13 @@ export async function dispatchConfiguredDigest(
         : activeOpportunities;
 
   const savingsSummary = store.getSavingsSummary();
+  const savingsReport = store.getSavingsReport({ asOfDate, providerSlug: providerFilter });
 
   const lines: string[] = [
     `Billcutter Digest (${asOfDate})${providerFilter !== undefined ? ` — ${providerFilter}` : ''}`,
-    `Tracked profiles: ${profiles.length} | Open cases: ${savingsSummary.openCaseCount} | Pending verifications due: ${overdueVerifications.length}`,
+    `Tracked profiles: ${profiles.length} | Open cases overall: ${savingsSummary.openCaseCount} | Pending verifications due: ${overdueVerifications.length}`,
+    ...renderSavingsReportLines(savingsReport),
   ];
-
-  if (savingsSummary.byCurrency.length > 0) {
-    const currencyLines = savingsSummary.byCurrency.map(
-      (entry) =>
-        `${formatMinorAmount(entry.verifiedMonthlySavingsMinor, entry.currency)}/mo (12-month run rate: ${formatMinorAmount(entry.verifiedAnnualizedSavingsMinor, entry.currency)})`,
-    );
-    lines.push(`Verified monthly savings: ${currencyLines.join('; ')}`);
-  }
 
   if (upcomingRenewals.length > 0) {
     lines.push(`Upcoming renewals (<= ${renewalLeadDays}d):`);
