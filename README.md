@@ -63,16 +63,16 @@ BILLCUTTER_HOST=127.0.0.1 BILLCUTTER_PORT=8796 \
   npx --workspace @billcutter/cost-saver-agent billcutter-cli serve
 ```
 
-3. Prepare separate `mcp-sync` config files for `ops` and `negotiator`. Point both Billcutter entries at `http://127.0.0.1:8796/mcp`. Give `ops-servers.json` the `read` and `propose` scopes with a proposal token. Give `negotiator-servers.json` the `read` scope with a read-only token, and configure the gateway mandate token for one verified provider alias. Preview each profile and its skills independently from the Billcutter checkout:
+3. Prepare separate `mcp-sync` config files for `ops` and `negotiator`. Point both Billcutter entries at `http://127.0.0.1:8796/mcp`. Give `ops-servers.json` the `read` and `propose` scopes with a proposal token. Give `negotiator-servers.json` the `read` scope with a read-only token, and configure the gateway mandate token for one verified provider alias. Build the linked `whatsapp-agents` checkout with `npm ci --ignore-scripts` and `npm run build`. Set `WA_AGENTS_DIR` to that checkout to preview each profile and its skills from the Billcutter directory.
 
 ```bash
 # Separate ops session for discovery, verification, and ledger writes
-npx mcp-sync --profile ops --config ./ops-servers.json \
+node "$WA_AGENTS_DIR/packages/mcp-sync/dist/cli.js" --profile ops --config ./ops-servers.json \
   --client claude-desktop,opencode --with-skills ./skills \
   --skill discount-research --skill billcutter-verify --dry-run
 
 # Separate negotiator session with a single approved provider alias
-npx mcp-sync --profile negotiator --config ./negotiator-servers.json \
+node "$WA_AGENTS_DIR/packages/mcp-sync/dist/cli.js" --profile negotiator --config ./negotiator-servers.json \
   --alias-scope "$BILLCUTTER_PROVIDER_ALIAS" --client claude-desktop,opencode \
   --with-skills ./skills --skill billcutter-negotiate --dry-run
 ```
