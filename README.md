@@ -152,6 +152,14 @@ Message bodies may contain inert HTML and private data. Keep any saved output in
 | `propose` | `billcutter_verification_record` | Record the observed tax-inclusive charge in the profile currency. The result is `verified` or `discrepancy_opened`, with a linked `planned` `billing_claim` on overcharge. |
 | `notify` | `billcutter_digest_enqueue` | Enqueue an idempotent renewal reminder, verification alert, or benefit digest to the configured Notification Sink. |
 
+`activeOpportunityCount` counts discovered and active offers whose inclusive validity
+window covers today in Billcutter's configured timezone. Use `activeOnly: true` to
+list those offers, and supply `asOfDate` for a different day. An explicit `status`
+takes precedence over `activeOnly` and uses a date filter only when `asOfDate` is
+supplied. Check the supplier's terms, including redemption weekdays and caps, before
+using a listed offer. A refresh preserves omitted dates, weekdays, cap, and status.
+Use `null` to clear a date or cap and `[]` to clear weekdays.
+
 When accepting a case, optionally supply `comparisonAmountMinor` and
 `comparisonEvidence` together. Use a documented charge that would apply without the
 change, with taxes included, for the same service, currency, and full billing period.

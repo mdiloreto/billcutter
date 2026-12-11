@@ -252,7 +252,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_opportunity_list',
     title: 'List Savings Opportunities',
     description:
-      'List discovered promotions, rebates, fee waivers, and competitor quotes with untrusted external fields explicitly framed.',
+      'List promotions, rebates, fee waivers, and competitor quotes with untrusted external text. activeOnly selects discovered or active offers valid on asOfDate or local today. An explicit status takes precedence and applies a date filter only if asOfDate is supplied.',
     requiredScope: 'read',
     inputSchema: OpportunityListInputSchema,
     outputSchema: OpportunityListOutputSchema,
@@ -318,7 +318,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_savings_summary',
     title: 'Savings Summary',
     description:
-      'Report verified monthly savings, 12-month run rates, estimated open savings, and profile/case counts. Top-level amounts are null when the breakdown contains multiple currencies.',
+      'Report verified monthly savings, 12-month run rates, estimated open savings, profile and case counts, and the count of discovered or active offers valid today in the configured timezone. Top-level amounts are null when the breakdown contains multiple currencies.',
     requiredScope: 'read',
     inputSchema: SavingsSummaryInputSchema,
     outputSchema: SavingsSummarySchema,
@@ -368,7 +368,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_opportunity_upsert',
     title: 'Upsert Savings Opportunity',
     description:
-      'Record or update a deduplicated savings opportunity or competitor anchor. Fails closed with ERR_SENSITIVE_DATA_FORBIDDEN on prohibited sensitive data.',
+      'Record or update a deduplicated savings opportunity or competitor anchor. A refresh preserves omitted dates, weekdays, cap, and status. Supply null to clear a date or cap and [] to clear weekdays. Fails closed with ERR_SENSITIVE_DATA_FORBIDDEN on prohibited sensitive data.',
     requiredScope: 'propose',
     inputSchema: OpportunityUpsertInputSchema,
     outputSchema: OpportunityUpsertOutputSchema,
