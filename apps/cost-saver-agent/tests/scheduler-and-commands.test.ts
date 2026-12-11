@@ -319,6 +319,7 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     openStores.push(store);
 
     const { profile } = store.upsertProfile({
+      id: 'command-status-service',
       providerSlug: 'movistar',
       country: 'AR',
       category: 'isp',
@@ -343,7 +344,7 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     });
 
     const { savingsCase } = store.upsertCase({
-      profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
+      id: 'evidence-case', profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
       channel: 'web_chat', status: 'closed', validUntil: '2026-06-10',
     });
     for (const [periodStart, periodEnd] of [['2026-04-01', '2026-04-30'], ['2026-05-01', '2026-05-31']] as const) {

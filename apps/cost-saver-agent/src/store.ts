@@ -1840,7 +1840,8 @@ export function createBillcutterStore(
     },
 
     recordSavingsEvidence(input): SavingsEvidenceRecord {
-      assertNoSensitiveData(input, 'savings_evidence');
+      const { caseId, ...evidenceFields } = input;
+      assertNoSensitiveData(evidenceFields, 'savings_evidence');
       const attestation = SavingsEvidenceRecordInputSchema.parse(input);
       const periodDays = diffIsoDatesDays(attestation.periodStart, attestation.periodEnd) + 1;
       if (attestation.complete && attestation.cadence === 'monthly' && (periodDays < 28 || periodDays > 31)) {
@@ -1850,7 +1851,11 @@ export function createBillcutterStore(
         throw new AgentSdkError('ERR_VALIDATION', 'Complete annual evidence must cover 365 or 366 days');
       }
       return agentStore.inTransaction(() => {
-        const savingsCase = getCaseById(attestation.caseId);
+        const savingsCase = getCaseById(caseId);
+        // Generated IDs can contain payment-like digits. Trust them only on an exact stored match.
+        if (savingsCase === null || !/^case_[a-f0-9]{16}$/.test(caseId)) {
+          assertNoSensitiveData(caseId, 'savings_evidence.caseId');
+        }
         if (!savingsCase?.profileId || !EVIDENCE_CASE_STATUSES.has(savingsCase.status)) {
           throw new AgentSdkError('ERR_VALIDATION', 'Savings evidence requires a linked accepted, verifying, verified, or closed case');
         }

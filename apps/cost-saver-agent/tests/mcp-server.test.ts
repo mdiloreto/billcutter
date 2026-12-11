@@ -503,20 +503,22 @@ describe('Billcutter Domain MCP server', () => {
       return result.json.result;
     };
     const profileInput = {
-      providerSlug: 'evidence-isp', country: 'AR', category: 'isp', planLabel: 'Internet',
+      id: 'evidence-service', providerSlug: 'evidence-isp', country: 'AR', category: 'isp', planLabel: 'Internet',
       currency: 'ARS', baselineMonthlyMinor: 1000, currentMonthlyMinor: 500,
     } as const;
     const { profile } = store.upsertProfile(profileInput);
-    const { profile: other } = store.upsertProfile({ ...profileInput, providerSlug: 'other-isp' });
+    const { profile: other } = store.upsertProfile({ ...profileInput, id: 'other-service', providerSlug: 'other-isp' });
     const caseInput = {
-      profileId: profile.id, providerSlug: profile.providerSlug, kind: 'fee_waiver',
+      id: 'evidence-case', profileId: profile.id, providerSlug: profile.providerSlug, kind: 'fee_waiver',
       channel: 'web_chat', status: 'closed', validUntil: '2026-07-01',
     } as const;
     const { savingsCase } = store.upsertCase(caseInput);
     const { savingsCase: otherCase } = store.upsertCase({
-      ...caseInput, profileId: other.id, providerSlug: other.providerSlug,
+      ...caseInput, id: 'other-case', profileId: other.id, providerSlug: other.providerSlug,
     });
-    const { savingsCase: mismatched } = store.upsertCase({ ...caseInput, providerSlug: other.providerSlug });
+    const { savingsCase: mismatched } = store.upsertCase({
+      ...caseInput, id: 'mismatched-case', providerSlug: other.providerSlug,
+    });
     const reference = {
       caseId: savingsCase.id, currency: 'ARS', cadence: 'monthly', complete: true,
       observedInvoiceRef: 'invoice-may', comparisonInvoiceRef: 'comparison-may',
@@ -567,15 +569,59 @@ describe('Billcutter Domain MCP server', () => {
     expect(sinks.mcpPull?.getEvent('digest:2026-07-01:evidence-isp')?.metadata?.verifiedMonthlySavingsMinor).toBe(0);
   });
 
+  it('accepts an existing opaque case ID that resembles payment data and still screens arbitrary fields', async () => {
+    const { store, server } = setupServer();
+    const { profile } = store.upsertProfile({
+      id: 'opaque-evidence-profile', providerSlug: 'example-isp', country: 'AR', category: 'isp', planLabel: 'Example plan',
+      currency: 'ARS', baselineMonthlyMinor: 1000, currentMonthlyMinor: 500,
+    });
+    const { savingsCase } = store.upsertCase({
+      id: 'evidence-case', profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
+      channel: 'web_chat', status: 'closed',
+    });
+    const opaqueCaseId = `case_abc${'0'.repeat(13)}`;
+    const missingCaseId = `case_def${'0'.repeat(13)}`;
+    store.db.prepare('UPDATE cases SET id = ? WHERE id = ?').run(opaqueCaseId, savingsCase.id);
+    const { url } = await server.start();
+    const evidence = {
+      caseId: opaqueCaseId, currency: 'ARS', cadence: 'one_time', complete: true,
+      observedInvoiceRef: 'invoice-may', comparisonInvoiceRef: 'comparison-may',
+      observedAmountMinor: 500, comparisonAmountMinor: 1000,
+      periodStart: '2026-05-01', periodEnd: '2026-05-01',
+    };
+    const record = async (args: typeof evidence) => {
+      const result = await postMcp(url, PROPOSE_TOKEN, {
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'billcutter_savings_evidence_record', arguments: args },
+      });
+      expect(result.status).toBe(200);
+      return result.json.result;
+    };
+
+    expect((await record(evidence))?.structuredContent).toMatchObject({
+      created: true, evidence: { caseId: opaqueCaseId },
+    });
+    const missing = await record({ ...evidence, caseId: missingCaseId });
+    expect(missing?.content?.[0]?.text).toContain(ERR_SENSITIVE_DATA_FORBIDDEN);
+    expect(missing?.content?.[0]?.text).not.toContain(missingCaseId);
+    const arbitraryId = 'missing-example-case';
+    const arbitrary = await record({ ...evidence, caseId: arbitraryId });
+    expect(arbitrary?.content?.[0]?.text).toContain('Savings evidence requires a linked');
+    expect(arbitrary?.content?.[0]?.text).not.toContain(arbitraryId);
+    expect((await record({ ...evidence, observedInvoiceRef: opaqueCaseId }))?.content?.[0]?.text)
+      .toContain(ERR_SENSITIVE_DATA_FORBIDDEN);
+    expect(store.getSavingsReport().evidenceCount).toBe(1);
+  });
+
   it('returns exact large report totals as decimal strings and preserves them in digest text', async () => {
     const { store, server } = setupServer();
     const { url } = await server.start();
     const { profile } = store.upsertProfile({
-      providerSlug: 'example-isp', country: 'AR', category: 'isp', planLabel: 'Example plan',
+      id: 'evidence-service', providerSlug: 'example-isp', country: 'AR', category: 'isp', planLabel: 'Example plan',
       currency: 'ARS', baselineMonthlyMinor: 1000, currentMonthlyMinor: 500,
     });
     const { savingsCase } = store.upsertCase({
-      profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
+      id: 'evidence-case', profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
       channel: 'web_chat', status: 'verified', validUntil: '2026-06-30',
     });
     for (const [periodStart, periodEnd] of [['2026-04-01', '2026-04-30'], ['2026-05-01', '2026-05-31']] as const) {

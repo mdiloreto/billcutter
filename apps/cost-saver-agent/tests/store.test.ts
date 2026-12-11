@@ -650,17 +650,23 @@ describe('BillcutterStore', () => {
 });
 
 describe('Billcutter savings evidence', () => {
+  const evidenceProfileInput = { ...comparisonProfileInput, id: 'evidence-service' } as const;
+
   it('deduplicates across cases and projects two consecutive cycles once per stable profile', () => {
     const store = openBillcutterStore({ dbPath: ':memory:' });
     try {
-      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const { profile } = store.upsertProfile(evidenceProfileInput);
       const { profile: otherProfile } = store.upsertProfile({
-        ...comparisonProfileInput, planLabel: 'Office internet',
+        ...evidenceProfileInput, id: 'office-service', planLabel: 'Office internet',
       });
       const acceptedInput = { ...comparisonCaseInput, profileId: profile.id, validUntil: '2026-07-31' };
-      const { savingsCase: first, verification } = store.upsertCase(acceptedInput);
-      const { savingsCase: duplicateCase } = store.upsertCase({ ...acceptedInput, validUntil: '2026-12-31' });
-      const { savingsCase: otherCase } = store.upsertCase({ ...acceptedInput, profileId: otherProfile.id });
+      const { savingsCase: first, verification } = store.upsertCase({ ...acceptedInput, id: 'evidence-case' });
+      const { savingsCase: duplicateCase } = store.upsertCase({
+        ...acceptedInput, id: 'duplicate-case', validUntil: '2026-12-31',
+      });
+      const { savingsCase: otherCase } = store.upsertCase({
+        ...acceptedInput, id: 'office-case', profileId: otherProfile.id,
+      });
       const firstInput = { ...juneEvidence, caseId: first.id, notes: 'Tax-inclusive invoice reviewed' };
       const initial = store.recordSavingsEvidence(firstInput);
       expect(initial).toMatchObject({ created: true, conflict: false, evidence: { caseId: first.id } });
@@ -696,9 +702,9 @@ describe('Billcutter savings evidence', () => {
   it('stores partial notes and suppresses older projections when newer regular evidence is incomplete or conflicted', () => {
     const store = openBillcutterStore({ dbPath: ':memory:' });
     try {
-      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const { profile } = store.upsertProfile(evidenceProfileInput);
       const { savingsCase: accepted } = store.upsertCase({
-        ...comparisonCaseInput, profileId: profile.id, validUntil: '2026-12-31',
+        ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id, validUntil: '2026-12-31',
       });
       const caseId = accepted.id;
       store.recordSavingsEvidence({ ...juneEvidence, caseId });
@@ -754,23 +760,25 @@ describe('Billcutter savings evidence', () => {
     });
     try {
       const { profile } = store.upsertProfile({
-        ...comparisonProfileInput, currency: 'USD', discountExpiresOn: '2026-12-31',
+        ...evidenceProfileInput, currency: 'USD', discountExpiresOn: '2026-12-31',
       });
       const initial = {
-        ...comparisonCaseInput, status: 'closed', profileId: profile.id, validUntil: '2026-06-01',
+        ...comparisonCaseInput, id: 'annual-evidence-case', status: 'closed',
+        profileId: profile.id, validUntil: '2026-06-01',
       } as const;
       const { savingsCase: annual } = store.upsertCase(initial);
       store.recordSavingsEvidence({
         ...juneEvidence, caseId: annual.id, currency: 'USD', cadence: 'annual',
         periodStart: '2025-06-02', periodEnd: '2026-06-01', observedAmountMinor: 7200, comparisonAmountMinor: 12000,
       });
-      store.upsertCase({ ...initial, id: annual.id, validUntil: '2027-06-01' });
-      store.upsertProfile({ ...comparisonProfileInput, id: profile.id, currency: 'USD', providerSlug: 'renamed' });
+      store.upsertCase({ ...initial, validUntil: '2027-06-01' });
+      store.upsertProfile({ ...evidenceProfileInput, currency: 'USD', providerSlug: 'renamed' });
       const { profile: local } = store.upsertProfile({
-        ...comparisonProfileInput, providerSlug: 'other-service',
+        ...evidenceProfileInput, id: 'other-service', providerSlug: 'other-service',
       });
       const { savingsCase: oneTime } = store.upsertCase({
-        ...initial, profileId: local.id, providerSlug: local.providerSlug, validUntil: '2026-12-31',
+        ...initial, id: 'one-time-evidence-case', profileId: local.id,
+        providerSlug: local.providerSlug, validUntil: '2026-12-31',
       });
       store.recordSavingsEvidence({
         ...juneEvidence, caseId: oneTime.id, cadence: 'one_time',
@@ -797,8 +805,8 @@ describe('Billcutter savings evidence', () => {
   it('rejects complete daily spans labeled monthly or annual without blocking short partial evidence', () => {
     const store = openBillcutterStore({ dbPath: ':memory:' });
     try {
-      const { profile } = store.upsertProfile(comparisonProfileInput);
-      const { savingsCase } = store.upsertCase({ ...comparisonCaseInput, profileId: profile.id });
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { savingsCase } = store.upsertCase({ ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id });
       const oneDay = { ...juneEvidence, caseId: savingsCase.id, periodEnd: juneEvidence.periodStart };
       expect(() => store.recordSavingsEvidence(oneDay)).toThrow('must cover 28 to 31 days');
       expect(() => store.recordSavingsEvidence({ ...oneDay, cadence: 'annual' })).toThrow('must cover 365 or 366 days');
@@ -814,9 +822,9 @@ describe('Billcutter savings evidence', () => {
   it('requires consecutive monthly periods with the same difference', () => {
     const store = openBillcutterStore({ dbPath: ':memory:' });
     try {
-      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const { profile } = store.upsertProfile(evidenceProfileInput);
       const { savingsCase } = store.upsertCase({
-        ...comparisonCaseInput, profileId: profile.id, validUntil: '2026-12-31',
+        ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id, validUntil: '2026-12-31',
       });
       const first = { ...juneEvidence, caseId: savingsCase.id };
       store.recordSavingsEvidence(first);
