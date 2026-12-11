@@ -150,6 +150,8 @@ export const CaseUpsertInputSchema = z.strictObject({
   achievedPct: z.number().min(0).max(100).nullable().optional(),
   achievedMonthlyMinor: z.number().int().min(0).nullable().optional(),
   estimatedMonthlySavingsMinor: z.number().int().min(0).optional(),
+  comparisonAmountMinor: z.number().int().min(0).optional(),
+  comparisonEvidence: z.string().trim().min(1).max(4000).optional(),
   validUntil: IsoDateSchema.nullable().optional(),
   terms: z.string().max(8000).optional(),
   expectedCheckDate: IsoDateSchema.optional(),
@@ -399,7 +401,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_case_upsert',
     title: 'Upsert Negotiation or Claim Case',
     description:
-      'Create or update a multi-channel savings case, preserving channelHistory and creating a next-bill verification task automatically on accepted_by_user.',
+      'Create or update a savings case. Accepting it creates a next-bill verification task. Supply comparisonAmountMinor and sanitized comparisonEvidence together at task creation to measure savings.',
     requiredScope: 'propose',
     inputSchema: CaseUpsertInputSchema,
     outputSchema: CaseUpsertOutputSchema,
@@ -430,6 +432,8 @@ export function createBillcutterDomainTools(
         ...(input.estimatedMonthlySavingsMinor !== undefined
           ? { estimatedMonthlySavingsMinor: input.estimatedMonthlySavingsMinor }
           : {}),
+        ...(input.comparisonAmountMinor !== undefined ? { comparisonAmountMinor: input.comparisonAmountMinor } : {}),
+        ...(input.comparisonEvidence !== undefined ? { comparisonEvidence: input.comparisonEvidence } : {}),
         ...(input.validUntil !== undefined ? { validUntil: input.validUntil } : {}),
         ...(input.terms !== undefined ? { terms: input.terms } : {}),
         ...(input.expectedCheckDate !== undefined
@@ -448,7 +452,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_verification_record',
     title: 'Record Bill Verification Result',
     description:
-      'Record observed amount from the next billing statement in the linked profile currency. Marks savings verified when observed <= expected, or opens a linked billing_claim follow-up case on overcharge.',
+      'Record the observed bill in the profile currency. A conforming bill creates savings only below the documented comparison amount. An overcharge opens a linked billing_claim.',
     requiredScope: 'propose',
     inputSchema: VerificationRecordInputSchema,
     outputSchema: VerificationRecordOutputSchema,

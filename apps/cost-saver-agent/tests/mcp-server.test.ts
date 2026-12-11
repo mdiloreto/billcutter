@@ -5,6 +5,7 @@ import {
   createBillcutterMcpServer,
   createBillcutterNotificationSinks,
   createBillcutterScheduler,
+  CaseUpsertOutputSchema,
   ERR_SENSITIVE_DATA_FORBIDDEN,
   openBillcutterStore,
   SCHEDULE_ID_RENEWAL_REMINDERS,
@@ -411,6 +412,7 @@ describe('Billcutter Domain MCP server', () => {
 
   it('reports mixed-currency savings through MCP and the digest without a combined amount', async () => {
     const { store, server, sinks } = setupServer();
+    const { url } = await server.start();
     for (const [currency, monthlySavingsMinor] of [['ARS', 250_000], ['USD', 1_500]] as const) {
       const { profile } = store.upsertProfile({
         providerSlug: `provider-${currency.toLowerCase()}`,
@@ -421,18 +423,40 @@ describe('Billcutter Domain MCP server', () => {
         baselineMonthlyMinor: monthlySavingsMinor * 2,
         currentMonthlyMinor: monthlySavingsMinor,
       });
-      const { savingsCase } = store.upsertCase({
-        profileId: profile.id,
-        providerSlug: profile.providerSlug,
-        kind: 'negotiation',
-        channel: 'web_chat',
-        status: 'accepted_by_user',
-        achievedMonthlyMinor: monthlySavingsMinor,
+      const accepted = await postMcp(url, PROPOSE_TOKEN, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'billcutter_case_upsert', arguments: {
+          profileId: profile.id,
+          providerSlug: profile.providerSlug,
+          kind: 'negotiation',
+          channel: 'web_chat',
+          status: 'accepted_by_user',
+          achievedMonthlyMinor: monthlySavingsMinor,
+          comparisonAmountMinor: monthlySavingsMinor * 2,
+          comparisonEvidence: 'Previous invoice, May billing period',
+        } },
       });
-      store.recordBillVerification({ caseId: savingsCase.id, observedAmountMinor: monthlySavingsMinor });
+      expect(accepted.status).toBe(200);
+      const { verification } = CaseUpsertOutputSchema.parse(accepted.json.result?.structuredContent);
+      expect(verification?.comparisonEvidence).toEqual({
+        untrusted: true, text: 'Previous invoice, May billing period',
+      });
+      const verified = await postMcp(url, PROPOSE_TOKEN, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'billcutter_verification_record', arguments: {
+          verificationId: verification?.id, observedAmountMinor: monthlySavingsMinor, currency,
+        } },
+      });
+      expect(verified.status).toBe(200);
+      expect(verified.json.result?.structuredContent).toMatchObject({
+        savingsEvent: { currency, monthlySavingsMinor },
+      });
     }
 
-    const { url } = await server.start();
     const savings = await postMcp(url, READ_TOKEN, {
       jsonrpc: '2.0',
       id: 1,
@@ -445,6 +469,7 @@ describe('Billcutter Domain MCP server', () => {
       verifiedMonthlySavingsMinor: null,
       verifiedAnnualizedSavingsMinor: null,
       estimatedOpenMonthlySavingsMinor: null,
+      legacyByCurrency: [],
       byCurrency: [
         { currency: 'ARS', verifiedMonthlySavingsMinor: 250_000, verifiedAnnualizedSavingsMinor: 3_000_000 },
         { currency: 'USD', verifiedMonthlySavingsMinor: 1_500, verifiedAnnualizedSavingsMinor: 18_000 },

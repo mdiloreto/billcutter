@@ -202,6 +202,8 @@ export const BillVerificationSchema = z.strictObject({
   caseId: z.string().min(1),
   expectedCheckDate: IsoDateSchema,
   expectedAmountMinor: z.number().int().min(0),
+  comparisonAmountMinor: z.number().int().min(0).nullable(),
+  comparisonEvidence: UntrustedTextSchema.nullable(),
   observedAmountMinor: z.number().int().min(0).nullable(),
   status: VerificationStatusSchema,
   followupCaseId: z.string().min(1).nullable(),
@@ -239,6 +241,11 @@ export const SavingsSummarySchema = z.strictObject({
   pendingVerificationCount: z.number().int().min(0),
   discrepancyCount: z.number().int().min(0),
   byCurrency: z.array(CurrencySavingsBreakdownSchema),
+  legacyByCurrency: z.array(z.strictObject({
+    currency: z.string().min(3).max(8),
+    monthlySavingsMinor: z.number().int().min(0),
+    eventCount: z.number().int().min(0),
+  })),
 });
 export type SavingsSummary = z.infer<typeof SavingsSummarySchema>;
 
@@ -305,6 +312,8 @@ export interface UpsertCaseInput {
   readonly achievedPct?: number | null;
   readonly achievedMonthlyMinor?: number | null;
   readonly estimatedMonthlySavingsMinor?: number;
+  readonly comparisonAmountMinor?: number;
+  readonly comparisonEvidence?: string;
   readonly validUntil?: string | null;
   readonly terms?: string;
   readonly expectedCheckDate?: string;
@@ -516,6 +525,8 @@ CREATE TABLE IF NOT EXISTS bill_verifications (
   case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
   expected_check_date TEXT NOT NULL,
   expected_amount_minor INTEGER NOT NULL CHECK (expected_amount_minor >= 0),
+  comparison_amount_minor INTEGER CHECK (comparison_amount_minor >= 0),
+  comparison_evidence_untrusted TEXT,
   observed_amount_minor INTEGER CHECK (observed_amount_minor IS NULL OR observed_amount_minor >= 0),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','verified','discrepancy_opened')),
   followup_case_id TEXT REFERENCES cases(id) ON DELETE SET NULL,
@@ -545,7 +556,21 @@ export function migrateBillcutterSchema(db: DatabaseSync): void {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA synchronous = FULL;');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(BILLCUTTER_SCHEMA_SQL);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(BILLCUTTER_SCHEMA_SQL);
+    const hasColumn = db.prepare("SELECT 1 FROM pragma_table_info('bill_verifications') WHERE name = ?");
+    if (hasColumn.get('comparison_amount_minor') === undefined) {
+      db.exec('ALTER TABLE bill_verifications ADD COLUMN comparison_amount_minor INTEGER CHECK (comparison_amount_minor >= 0)');
+    }
+    if (hasColumn.get('comparison_evidence_untrusted') === undefined) {
+      db.exec('ALTER TABLE bill_verifications ADD COLUMN comparison_evidence_untrusted TEXT');
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 // ============================================================================
@@ -648,11 +673,14 @@ function mapCaseRow(raw: Record<string, unknown>): SavingsCase {
 }
 
 function mapVerificationRow(raw: Record<string, unknown>): BillVerification {
+  const comparisonEvidence = asNullableString(raw.comparison_evidence_untrusted, 'comparison_evidence_untrusted');
   return {
     id: asString(raw.id, 'id'),
     caseId: asString(raw.case_id, 'case_id'),
     expectedCheckDate: asString(raw.expected_check_date, 'expected_check_date'),
     expectedAmountMinor: asNumber(raw.expected_amount_minor, 'expected_amount_minor'),
+    comparisonAmountMinor: asNullableNumber(raw.comparison_amount_minor, 'comparison_amount_minor'),
+    comparisonEvidence: comparisonEvidence === null ? null : wrapUntrustedText(comparisonEvidence),
     observedAmountMinor: asNullableNumber(raw.observed_amount_minor, 'observed_amount_minor'),
     status: asString(raw.status, 'status') as VerificationStatus,
     followupCaseId: asNullableString(raw.followup_case_id, 'followup_case_id'),
@@ -809,9 +837,10 @@ export function createBillcutterStore(
   );
   const stmtInsertVerification = db.prepare(
     `INSERT INTO bill_verifications
-       (id, case_id, expected_check_date, expected_amount_minor, observed_amount_minor,
+       (id, case_id, expected_check_date, expected_amount_minor, comparison_amount_minor,
+        comparison_evidence_untrusted, observed_amount_minor,
         status, followup_case_id, checked_at)
-     VALUES (?, ?, ?, ?, NULL, 'pending', NULL, NULL)`,
+     VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, NULL)`,
   );
   const stmtUpdateVerificationResult = db.prepare(
     `UPDATE bill_verifications
@@ -848,6 +877,11 @@ export function createBillcutterStore(
   const getVerificationById = (id: string): BillVerification | null => {
     const raw = stmtGetVerificationById.get(id) as Record<string, unknown> | undefined;
     return raw !== undefined ? mapVerificationRow(raw) : null;
+  };
+
+  const getSavingsEventByCase = (caseId: string): SavingsEvent | null => {
+    const raw = stmtGetSavingsEventByCase.get(caseId);
+    return raw === undefined ? null : mapSavingsEventRow(raw);
   };
 
   const domainStore: BillcutterStore = {
@@ -1104,6 +1138,19 @@ export function createBillcutterStore(
     } {
       assertNoSensitiveData(input, 'case');
 
+      const comparisonAmount = input.comparisonAmountMinor;
+      const comparisonEvidence = input.comparisonEvidence?.trim();
+      if (
+        (comparisonAmount === undefined) !== (comparisonEvidence === undefined) ||
+        (comparisonAmount !== undefined && (!Number.isSafeInteger(comparisonAmount) || comparisonAmount < 0)) ||
+        (comparisonEvidence !== undefined && (comparisonEvidence.length === 0 || comparisonEvidence.length > 4_000))
+      ) {
+        throw new AgentSdkError(
+          'ERR_VALIDATION',
+          'Provide a non-negative comparisonAmountMinor and nonempty sanitized comparisonEvidence together',
+        );
+      }
+
       const providerSlug = normalizeProviderSlug(input.providerSlug);
       const validUntil = input.validUntil ?? null;
       if (validUntil !== null && !isValidIsoDate(validUntil)) {
@@ -1122,6 +1169,12 @@ export function createBillcutterStore(
 
       return agentStore.inTransaction(() => {
         const existing = input.id !== undefined ? getCaseById(input.id) : null;
+        const existingVerificationRaw = existing === null
+          ? undefined
+          : stmtGetAnyVerificationByCase.get(existing.id);
+        const existingVerification = existingVerificationRaw === undefined
+          ? null
+          : mapVerificationRow(existingVerificationRaw);
         const profileId = input.profileId !== undefined ? input.profileId : (existing?.profileId ?? null);
         const linkedProfile = profileId !== null ? getProfileById(profileId) : null;
         if (profileId !== null && linkedProfile === null) {
@@ -1130,7 +1183,7 @@ export function createBillcutterStore(
         if (
           existing !== null &&
           profileId !== existing.profileId &&
-          stmtGetAnyVerificationByCase.get(existing.id) !== undefined
+          existingVerification !== null
         ) {
           const previousProfile =
             existing.profileId !== null ? getProfileById(existing.profileId) : null;
@@ -1143,9 +1196,33 @@ export function createBillcutterStore(
               'A case with a bill verification can only move between profiles in the same currency',
             );
           }
+          if (existingVerification.comparisonAmountMinor !== null) {
+            throw new AgentSdkError(
+              'ERR_VALIDATION',
+              'A case with a recorded bill comparison cannot move to a different service profile',
+            );
+          }
         }
 
         const status: CaseStatus = input.status ?? existing?.status ?? 'planned';
+        const shouldEnsureVerification =
+          status === 'accepted_by_user' || status === 'verifying_bill';
+        if (comparisonAmount !== undefined) {
+          if (existingVerification !== null) {
+            if (
+              comparisonAmount !== existingVerification.comparisonAmountMinor ||
+              comparisonEvidence !== existingVerification.comparisonEvidence?.text
+            ) {
+              throw new AgentSdkError('ERR_VALIDATION', 'Cannot change an existing bill comparison');
+            }
+          } else if (!shouldEnsureVerification || linkedProfile === null) {
+            throw new AgentSdkError(
+              'ERR_VALIDATION',
+              'A bill comparison can only be recorded when creating a verification for a linked profile',
+            );
+          }
+        }
+
         const ticketRef = input.ticketRef !== undefined ? input.ticketRef : (existing?.ticketRef ?? null);
         const targetMinPct =
           input.targetMinPct !== undefined ? input.targetMinPct : (existing?.targetMinPct ?? null);
@@ -1159,27 +1236,22 @@ export function createBillcutterStore(
           input.validUntil !== undefined ? input.validUntil : (existing?.validUntil ?? null);
         const terms = input.terms ?? existing?.terms.text ?? '';
 
-        let estimatedMonthlySavingsMinor: number;
+        let promisedAmountMinor: number | null = null;
+        if (achievedMonthlyMinor !== null) {
+          promisedAmountMinor = Math.max(0, Math.trunc(achievedMonthlyMinor));
+        } else if (input.kind === 'product_cancellation' || achievedPct === 100) {
+          promisedAmountMinor = 0;
+        } else if (linkedProfile !== null && achievedPct !== null) {
+          promisedAmountMinor = Math.max(0, Math.round(linkedProfile.baselineMonthlyMinor * (1 - achievedPct / 100)));
+        }
+
+        const estimateBaseline =
+          existingVerification?.comparisonAmountMinor ?? comparisonAmount ?? linkedProfile?.currentMonthlyMinor;
+        let estimatedMonthlySavingsMinor = existing?.estimatedMonthlySavingsMinor ?? 0;
         if (input.estimatedMonthlySavingsMinor !== undefined) {
           estimatedMonthlySavingsMinor = Math.max(0, Math.trunc(input.estimatedMonthlySavingsMinor));
-        } else if (linkedProfile !== null) {
-          if (achievedMonthlyMinor !== null) {
-            estimatedMonthlySavingsMinor = Math.max(
-              0,
-              linkedProfile.baselineMonthlyMinor - Math.trunc(achievedMonthlyMinor),
-            );
-          } else if (achievedPct !== null) {
-            estimatedMonthlySavingsMinor = Math.max(
-              0,
-              Math.round(linkedProfile.baselineMonthlyMinor * (achievedPct / 100)),
-            );
-          } else if (input.kind === 'product_cancellation') {
-            estimatedMonthlySavingsMinor = linkedProfile.baselineMonthlyMinor;
-          } else {
-            estimatedMonthlySavingsMinor = existing?.estimatedMonthlySavingsMinor ?? 0;
-          }
-        } else {
-          estimatedMonthlySavingsMinor = existing?.estimatedMonthlySavingsMinor ?? 0;
+        } else if (estimateBaseline !== undefined && promisedAmountMinor !== null) {
+          estimatedMonthlySavingsMinor = Math.max(0, estimateBaseline - promisedAmountMinor);
         }
 
         let channelHistory: ChannelHistoryEntry[];
@@ -1255,38 +1327,17 @@ export function createBillcutterStore(
         // Atomically create a linked bill_verifications task whenever a case enters
         // `accepted_by_user` (or `verifying_bill` without an existing verification).
         let verification: BillVerification | null = null;
-        const shouldEnsureVerification =
-          status === 'accepted_by_user' || status === 'verifying_bill';
-
         if (shouldEnsureVerification) {
-          const existingVerRaw = stmtGetAnyVerificationByCase.get(caseId) as
-            | Record<string, unknown>
-            | undefined;
-          if (existingVerRaw !== undefined) {
-            verification = mapVerificationRow(existingVerRaw);
+          if (existingVerification !== null) {
+            verification = existingVerification;
           } else {
             const expectedCheckDate =
               input.expectedCheckDate ??
               computeNextBillingCheckDate(todayLocal, linkedProfile?.billingDayOfMonth ?? null);
 
-            let expectedAmountMinor: number;
-            if (achievedMonthlyMinor !== null) {
-              expectedAmountMinor = Math.max(0, Math.trunc(achievedMonthlyMinor));
-            } else if (input.kind === 'product_cancellation' || achievedPct === 100) {
-              expectedAmountMinor = 0;
-            } else if (linkedProfile !== null && achievedPct !== null) {
-              expectedAmountMinor = Math.max(
-                0,
-                Math.round(linkedProfile.baselineMonthlyMinor * (1 - achievedPct / 100)),
-              );
-            } else if (linkedProfile !== null) {
-              expectedAmountMinor = Math.max(
-                0,
-                linkedProfile.baselineMonthlyMinor - estimatedMonthlySavingsMinor,
-              );
-            } else {
-              expectedAmountMinor = 0;
-            }
+            const expectedAmountMinor = promisedAmountMinor ?? (
+              linkedProfile === null ? 0 : Math.max(0, linkedProfile.baselineMonthlyMinor - estimatedMonthlySavingsMinor)
+            );
 
             const verificationId = makeOpaqueId('ver');
             stmtInsertVerification.run(
@@ -1294,6 +1345,8 @@ export function createBillcutterStore(
               caseId,
               expectedCheckDate,
               expectedAmountMinor,
+              comparisonAmount ?? null,
+              comparisonEvidence ?? null,
             );
             verification = getVerificationById(verificationId);
           }
@@ -1419,6 +1472,9 @@ export function createBillcutterStore(
         if (verification === null) {
           throw new AgentSdkError('ERR_NOT_FOUND', 'Bill verification record not found');
         }
+        if (input.caseId !== undefined && input.caseId !== verification.caseId) {
+          throw new AgentSdkError('ERR_VALIDATION', 'Verification does not belong to the supplied case');
+        }
 
         const parentCase = getCaseById(verification.caseId);
         if (parentCase === null) {
@@ -1445,6 +1501,30 @@ export function createBillcutterStore(
 
         const observed = Math.trunc(input.observedAmountMinor);
         const expected = verification.expectedAmountMinor;
+        const comparisonAmount = verification.comparisonAmountMinor;
+        const measuredSavingsMinor =
+          observed <= expected && comparisonAmount !== null && verification.comparisonEvidence !== null
+            ? comparisonAmount - observed
+            : 0;
+        const storedSavingsEvent = observed <= expected ? getSavingsEventByCase(parentCase.id) : null;
+        let savingsEvent =
+          measuredSavingsMinor > 0 &&
+          storedSavingsEvent?.monthlySavingsMinor === measuredSavingsMinor &&
+          storedSavingsEvent.currency === profileCurrency
+            ? storedSavingsEvent
+            : null;
+
+        if (verification.status === 'verified') {
+          if (observed !== verification.observedAmountMinor) {
+            throw new AgentSdkError('ERR_VALIDATION', 'Cannot change the observed amount of a verified bill');
+          }
+          return {
+            verification,
+            parentCase,
+            followupCase: null,
+            savingsEvent,
+          };
+        }
 
         if (observed > expected) {
           // Discrepancy detected: automatically open a linked follow-up billing_claim case.
@@ -1532,32 +1612,16 @@ export function createBillcutterStore(
         );
         stmtUpdateCaseStatus.run('verified', nowIso, parentCase.id);
 
-        let savingsEvent: SavingsEvent | null;
-        const existingEventRaw = stmtGetSavingsEventByCase.get(parentCase.id) as
-          | Record<string, unknown>
-          | undefined;
-        if (existingEventRaw !== undefined) {
-          savingsEvent = mapSavingsEventRow(existingEventRaw);
-        } else {
-          const currency = observedCurrency ?? profileCurrency ?? 'USD';
-          const realizedMonthlySavings =
-            linkedProfile !== null
-              ? Math.max(0, linkedProfile.baselineMonthlyMinor - observed)
-              : parentCase.estimatedMonthlySavingsMinor;
-
-          const eventId = makeOpaqueId('sav');
+        if (storedSavingsEvent === null && profileCurrency !== undefined && measuredSavingsMinor > 0) {
           stmtInsertSavingsEvent.run(
-            eventId,
+            makeOpaqueId('sav'),
             parentCase.id,
             parentCase.providerSlug,
-            currency,
-            realizedMonthlySavings,
+            profileCurrency,
+            measuredSavingsMinor,
             nowIso,
           );
-          const insertedEventRaw = stmtGetSavingsEventByCase.get(parentCase.id) as
-            | Record<string, unknown>
-            | undefined;
-          savingsEvent = insertedEventRaw !== undefined ? mapSavingsEventRow(insertedEventRaw) : null;
+          savingsEvent = getSavingsEventByCase(parentCase.id);
         }
 
         const updatedVer = getVerificationById(verification.id);
@@ -1605,11 +1669,24 @@ export function createBillcutterStore(
         )
         .get() as Record<string, unknown>;
 
-      const verifiedByCurrencyRows = db
+      const savingsByCurrencyRows = db
         .prepare(
-          `SELECT currency, SUM(monthly_savings_minor) AS total_minor, COUNT(*) AS cnt
+          `SELECT currency, SUM(monthly_savings_minor) AS total_minor, COUNT(*) AS cnt,
+                  EXISTS (
+                    SELECT 1 FROM bill_verifications v
+                    JOIN cases c ON c.id = v.case_id
+                    JOIN service_profiles p ON p.id = c.profile_id
+                    WHERE v.case_id = savings_events.case_id
+                      AND v.status = 'verified'
+                      AND v.observed_amount_minor <= v.expected_amount_minor
+                      AND v.comparison_evidence_untrusted IS NOT NULL
+                      AND savings_events.monthly_savings_minor > 0
+                      AND v.comparison_amount_minor - v.observed_amount_minor = savings_events.monthly_savings_minor
+                      AND UPPER(TRIM(p.currency)) = savings_events.currency
+                  ) AS matches_comparison
            FROM savings_events
-           GROUP BY currency`,
+           GROUP BY currency, matches_comparison
+           ORDER BY currency`,
         )
         .all() as Record<string, unknown>[];
 
@@ -1633,12 +1710,19 @@ export function createBillcutterStore(
         }
       >();
 
-      for (const row of verifiedByCurrencyRows) {
+      const legacyByCurrency: SavingsSummary['legacyByCurrency'] = [];
+      for (const row of savingsByCurrencyRows) {
         const currency = asString(row.currency, 'currency');
+        const monthlySavingsMinor = asNumber(row.total_minor ?? 0, 'total_minor');
+        const eventCount = asNumber(row.cnt, 'cnt');
+        if (row.matches_comparison === 0) {
+          legacyByCurrency.push({ currency, monthlySavingsMinor, eventCount });
+          continue;
+        }
         currencyMap.set(currency, {
-          verifiedMonthly: asNumber(row.total_minor ?? 0, 'total_minor'),
+          verifiedMonthly: monthlySavingsMinor,
           estimatedOpenMonthly: 0,
-          eventCount: asNumber(row.cnt ?? 0, 'cnt'),
+          eventCount,
         });
       }
 
@@ -1690,6 +1774,7 @@ export function createBillcutterStore(
         pendingVerificationCount: asNumber(pendingVerRow.cnt, 'cnt'),
         discrepancyCount: asNumber(discrepancyRow.cnt, 'cnt'),
         byCurrency,
+        legacyByCurrency,
       };
     },
   };

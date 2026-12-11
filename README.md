@@ -141,14 +141,23 @@ Message bodies may contain inert HTML and private data. Keep any saved output in
 | `propose` | `billcutter_verification_record` | Record the observed tax-inclusive charge in the profile currency. The result is `verified` or `discrepancy_opened`, with a linked `planned` `billing_claim` on overcharge. |
 | `notify` | `billcutter_digest_enqueue` | Enqueue an idempotent renewal reminder, verification alert, or benefit digest to the configured Notification Sink. |
 
+When accepting a case, optionally supply `comparisonAmountMinor` and
+`comparisonEvidence` together. Use a documented charge that would apply without the
+change, with taxes included, for the same service, currency, and full billing period.
+The verification stores this comparison once. A conforming bill creates a savings
+event only if the observed amount is below the stored comparison. Without a
+comparison, the bill can still be verified. Repeating a verified charge returns the
+existing result. A different amount for that verification returns `ERR_VALIDATION`.
+
 Use `byCurrency` to compare amounts in the same currency. The summary returns zero for
 top-level amounts when the breakdown is empty and numeric totals for a single currency.
 With multiple currencies, all three top-level amounts and the digest's top-level
 `verifiedMonthlySavingsMinor` are `null`. Annualized fields project the verified monthly
 rate over 12 months, including when a discount is scheduled to expire sooner.
 A profile with bill verifications keeps its currency. Existing verification rows
-use the currency of their linked profile. Review legacy records whose profile
-currency changed before using their amounts.
+use the currency of their linked profile. The summary reports historical amounts
+that lack a matching comparison and verified charge under `legacyByCurrency`,
+outside the verified totals.
 
 ---
 
