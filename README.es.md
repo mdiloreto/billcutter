@@ -40,6 +40,22 @@ curl -fsS http://127.0.0.1:8796/healthz
 
 Para conectar WhatsApp y sincronizar las habilidades con tu cliente de IA, sigue la [configuración completa en inglés](README.md#quickstart). Consulta también la [política de seguridad](SECURITY.md).
 
+### Lee una carpeta de facturas de Outlook
+
+Consigue un token de Microsoft Graph en una aplicación que hayas autorizado con [`Mail.Read` delegado](https://learn.microsoft.com/es-es/graph/permissions-reference#mailread). Para Outlook.com o Hotmail, la aplicación debe admitir cuentas personales de Microsoft. La aplicación obtiene y renueva el token. El permiso cubre el buzón y el comando limita la lectura a la carpeta indicada.
+
+Busca el identificador de la carpeta con [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/es-es/graph/api/user-list-mailfolders?view=graph-rest-1.0). Con el CLI compilado, indica el identificador y guarda el token en un archivo accesible solo para tu usuario.
+
+```bash
+BILLCUTTER_OUTLOOK_TOKEN_FILE="$HOME/.config/billcutter/outlook-token" \
+  node apps/cost-saver-agent/dist/cli.js outlook \
+    --folder "$OUTLOOK_BILLING_FOLDER_ID" --since 2026-12-01 --limit 25
+```
+
+La salida JSON incluye hasta 25 mensajes por defecto, con un máximo de 100, ordenados por fecha de recepción desde la medianoche UTC de `--since`. La consulta recorre solo la carpeta elegida. Las altas y los movimientos de mensajes pueden cambiar el resultado entre páginas. Si `hasMore` es `true`, la consulta alcanzó el límite y puede haber más mensajes. Un error interrumpe el comando antes de emitir el JSON. También puedes usar `BILLCUTTER_OUTLOOK_TOKEN` en un entorno de confianza. El archivo tiene prioridad.
+
+Trata el contenido del correo como datos no confiables y conserva cualquier salida guardada fuera del repositorio en un directorio privado. El campo [`hasAttachments`](https://learn.microsoft.com/es-es/graph/api/resources/message?view=graph-rest-1.0#properties) indica solo adjuntos normales. La revisión de adjuntos y la actualización de registros se hacen en el flujo `ops`.
+
 ## Suma un proveedor de tu país
 
 ¿Conoces una forma de conseguir un descuento o reclamar un cobro con un proveedor local? Comparte el canal oficial de atención, los pasos del menú y qué decir para llegar a la persona indicada. Usa la [plantilla de guías](playbooks/TEMPLATE.md) y sigue las [instrucciones para contribuir](CONTRIBUTING.md). Usa ejemplos sin datos personales.
