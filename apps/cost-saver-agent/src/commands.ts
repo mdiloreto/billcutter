@@ -35,7 +35,7 @@ function buildHelpText(): string {
     'Billcutter commands:',
     '- /status — Tracked profiles, upcoming expiries, open cases, pending verifications, and verified savings.',
     '- /promos [provider] — Active opportunities matching tracked services (or filtered by provider).',
-    '- /renew <provider> — Create a planned negotiation case ready for billcutter-negotiate (never contacts providers autonomously).',
+    '- /renew <provider> [--profile <id>] — Create a planned negotiation case ready for billcutter-negotiate (never contacts providers autonomously).',
     '- /help — Show this command list.',
   ].join('\n');
 }
@@ -159,8 +159,12 @@ function handleRenewCommand(
   providerArg: string,
   maxReplyLength?: number,
 ): string {
-  if (providerArg.length === 0) {
-    return 'Usage: /renew <provider> (example: /renew movistar)';
+  const usage = 'Usage: /renew <provider> [--profile <id>]';
+  const selection = /(?:^|\s+)--profile(?:\s+|=|$)/.exec(providerArg);
+  const provider = providerArg.slice(0, selection?.index);
+  const profileId = selection ? providerArg.slice(selection.index + selection[0].length).trim() : undefined;
+  if (!provider || /(?:^|\s)-/.test(provider) || profileId === '') {
+    return usage;
   }
 
   const scan = scanSensitiveData(providerArg, 'command_renew_provider');
@@ -170,7 +174,7 @@ function handleRenewCommand(
 
   let providerSlug: string;
   try {
-    providerSlug = normalizeProviderSlug(providerArg);
+    providerSlug = normalizeProviderSlug(provider);
   } catch (err) {
     if (isAgentSdkError(err)) {
       return 'Usage: /renew <provider> (provider must contain letters or digits).';
@@ -178,8 +182,17 @@ function handleRenewCommand(
     throw err;
   }
 
-  const matchingProfiles = store.listProfiles({ providerSlug, limit: 10 });
-  const matchedProfile = matchingProfiles[0] ?? null;
+  const matchingProfiles = profileId === undefined ? store.listProfiles({ providerSlug, limit: 10 }) : [];
+  const matchedProfile = profileId === undefined ? (matchingProfiles[0] ?? null) : store.getProfileById(profileId);
+  if (profileId !== undefined && matchedProfile?.providerSlug !== providerSlug) {
+    return 'No matching profile for this provider.';
+  }
+  if (matchingProfiles.length > 1) {
+    return fitWhatsAppText([
+      `Multiple profiles match ${providerSlug}. Use /renew ${providerSlug} --profile <id>. More IDs are available in billcutter_profile_list.`,
+      ...matchingProfiles.map((profile) => `- ${profile.planLabel}: ${profile.id}`),
+    ].join('\n'), maxReplyLength);
+  }
 
   try {
     const { savingsCase } = store.upsertCase({
@@ -218,7 +231,7 @@ function handleRenewCommand(
 
 /**
  * Creates a WhatsApp pull-loop message handler for Billcutter owner commands
- * (`/status`, `/promos [provider]`, `/renew <provider>`, `/help`).
+ * (`/status`, `/promos [provider]`, `/renew <provider> [--profile <id>]`, `/help`).
  *
  * Strictly enforces `verifyHumanDeviceOrigin` (`origin === 'device'`, inbound,
  * allowlisted `participantAliasId`, fresh timestamp) before parsing or mutating state.
