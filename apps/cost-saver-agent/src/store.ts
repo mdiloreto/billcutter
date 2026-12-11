@@ -1240,7 +1240,8 @@ export function createBillcutterStore(
           );
         }
 
-        const status: CaseStatus = input.status ?? existing?.status ?? 'planned';
+        const previousOffer = profileChanged || providerChanged ? null : existing;
+        const status: CaseStatus = input.status ?? previousOffer?.status ?? 'planned';
         const locksAttribution = ATTRIBUTION_LOCKED_STATUSES.has(status);
         const providerMismatch = linkedProfile !== null && providerSlug !== linkedProfile.providerSlug;
         if (
@@ -1280,7 +1281,6 @@ export function createBillcutterStore(
           }
         }
 
-        const previousOffer = profileChanged || providerChanged ? null : existing;
         const ticketRef = input.ticketRef !== undefined ? input.ticketRef : (previousOffer?.ticketRef ?? null);
         const targetMinPct =
           input.targetMinPct !== undefined ? input.targetMinPct : (existing?.targetMinPct ?? null);
@@ -1292,7 +1292,7 @@ export function createBillcutterStore(
             : (previousOffer?.achievedMonthlyMinor ?? null);
         const effectiveValidUntil =
           input.validUntil !== undefined ? input.validUntil : (previousOffer?.validUntil ?? null);
-        const terms = input.terms ?? existing?.terms.text ?? '';
+        const terms = input.terms ?? previousOffer?.terms.text ?? '';
 
         let promisedAmountMinor: number | null = null;
         if (achievedMonthlyMinor !== null) {

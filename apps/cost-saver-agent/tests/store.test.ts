@@ -379,7 +379,7 @@ describe('BillcutterStore', () => {
       const planned = {
         ...comparisonCaseInput, profileId: profile.id, status: 'offer_received',
         achievedPct: 15, ticketRef: 'OLD-OFFER', validUntil: '2026-12-20',
-        targetMinPct: 25, terms: 'Compare renewal options for the office',
+        targetMinPct: 25, terms: 'The old provider offered 15% for six months',
         estimatedMonthlySavingsMinor: 110_000,
       } as const;
       const retarget = {
@@ -387,10 +387,14 @@ describe('BillcutterStore', () => {
       };
 
       const formerOffer = store.upsertCase({ ...planned, id: 'former-offer' }).savingsCase;
+      expect(store.upsertCase({
+        ...retarget, id: formerOffer.id, providerSlug: profile.providerSlug, profileId: profile.id,
+      }).savingsCase).toMatchObject({ status: planned.status, terms: formerOffer.terms });
       expect(store.upsertCase({ ...retarget, id: formerOffer.id }).savingsCase).toMatchObject({
-        providerSlug: target.providerSlug, profileId: target.id,
+        providerSlug: target.providerSlug, profileId: target.id, status: 'planned',
         achievedMonthlyMinor: null, achievedPct: null, ticketRef: null, validUntil: null,
-        estimatedMonthlySavingsMinor: 0, targetMinPct: planned.targetMinPct, terms: formerOffer.terms,
+        estimatedMonthlySavingsMinor: 0, targetMinPct: planned.targetMinPct,
+        terms: { untrusted: true, text: '' }, channelHistory: formerOffer.channelHistory,
       });
       const estimateOnly = store.upsertCase({
         ...planned, id: 'former-estimate', achievedMonthlyMinor: null, achievedPct: null,
@@ -402,10 +406,14 @@ describe('BillcutterStore', () => {
       });
 
       const newOffer = store.upsertCase({ ...planned, id: 'new-offer' }).savingsCase;
-      const newTerms = { achievedPct: 40, ticketRef: 'NEW-OFFER', validUntil: '2027-01-15' };
+      const newTerms = {
+        status: 'offer_received', achievedPct: 40, ticketRef: 'NEW-OFFER', validUntil: '2027-01-15',
+        terms: 'The new provider offered 40% for three months',
+      } as const;
       const moved = store.upsertCase({ ...retarget, ...newTerms, id: newOffer.id });
       expect(moved.savingsCase).toMatchObject({
         ...newTerms, achievedMonthlyMinor: null, estimatedMonthlySavingsMinor: 3_500,
+        terms: { untrusted: true, text: newTerms.terms },
       });
       expect(store.getSavingsSummary()).toMatchObject({
         estimatedOpenMonthlySavingsMinor: 3_500,

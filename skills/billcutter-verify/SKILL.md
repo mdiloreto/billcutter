@@ -46,7 +46,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
    - Promised final **tax-inclusive** monthly amount (or expected `$0` maintenance fee / cancelled product absence).
    - Expected discount percentage, bundle credits, validity start/end dates, and original written `ticket_ref` / `gestionId`.
    - Stored `comparisonAmountMinor` and `comparisonEvidence`, if captured at acceptance. Compare only the same service, currency, taxes, and full billing period.
-3. Verify against the exact linked service profile and its provider. Track competitor quotes as separate opportunities. Use a separate profile for a billing currency change. If you move a planned case to that profile, enter the offer details for the new service. Once a case is accepted or closed, use a new case for any other provider or service profile.
+3. Verify against the exact linked service profile and its provider. Track competitor quotes as separate opportunities. Use a separate profile for a billing currency change. If you move a case before acceptance, enter the new offer details and written terms. The case defaults to `planned` unless you supply a status. Once a case is accepted or closed, use a new case for any other provider or service profile.
 
 ### Step 2 — Inspect the New Invoice or Statement (Tier 0 / Tier 1 / Tier 2)
 
