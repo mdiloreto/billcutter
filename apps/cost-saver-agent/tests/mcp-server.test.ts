@@ -517,8 +517,9 @@ describe('Billcutter Domain MCP server', () => {
       ...caseInput, id: 'other-case', profileId: other.id, providerSlug: other.providerSlug,
     });
     const { savingsCase: mismatched } = store.upsertCase({
-      ...caseInput, id: 'mismatched-case', providerSlug: other.providerSlug,
+      ...caseInput, id: 'mismatched-case',
     });
+    store.db.prepare('UPDATE cases SET provider_slug = ? WHERE id = ?').run(other.providerSlug, mismatched.id);
     const reference = {
       caseId: savingsCase.id, currency: 'ARS', cadence: 'monthly', complete: true,
       observedInvoiceRef: 'invoice-may', comparisonInvoiceRef: 'comparison-may',

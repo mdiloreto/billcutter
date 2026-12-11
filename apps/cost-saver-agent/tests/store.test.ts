@@ -772,7 +772,7 @@ describe('Billcutter savings evidence', () => {
         periodStart: '2025-06-02', periodEnd: '2026-06-01', observedAmountMinor: 7200, comparisonAmountMinor: 12000,
       });
       store.upsertCase({ ...initial, validUntil: '2027-06-01' });
-      store.upsertProfile({ ...evidenceProfileInput, currency: 'USD', providerSlug: 'renamed' });
+      store.db.prepare('UPDATE service_profiles SET provider_slug = ? WHERE id = ?').run('renamed', profile.id);
       const { profile: local } = store.upsertProfile({
         ...evidenceProfileInput, id: 'other-service', providerSlug: 'other-service',
       });
