@@ -149,6 +149,7 @@ describe.skipIf(process.platform !== 'linux')('Billcutter Gmail discovery', () =
       receivedSince: new Date(LOWER).toISOString(),
       receivedBefore: new Date(UPPER).toISOString(),
       status: 'limited',
+      matchedMessageCount: 5,
       messages: [last, newerA, newerB, older].map(message => ({
         id: message.id,
         threadId: message.threadId,
@@ -203,6 +204,7 @@ describe.skipIf(process.platform !== 'linux')('Billcutter Gmail discovery', () =
       receivedSince: new Date(LOWER).toISOString(),
       receivedBefore: new Date(UPPER).toISOString(),
       status: 'limited',
+      matchedMessageCount: 2,
       messages: [{
         id: selected.id, threadId: selected.threadId, receivedDateTime: new Date(LOWER + 1).toISOString(),
         sender: { untrusted: true, text: 'x'.repeat(1_024), truncated: true },
@@ -217,7 +219,7 @@ describe.skipIf(process.platform !== 'linux')('Billcutter Gmail discovery', () =
     const test = fixture(reply(AUTH), reply(LABELS), reply({}), reply(AUTH));
     const output = captureOutput();
     expect(await runCli(ARGS, test.env)).toBe(0);
-    expect(output.stdout.mock.calls[0]?.[0]).toContain('"status":"complete","messages":[]');
+    expect(output.stdout.mock.calls[0]?.[0]).toContain('"status":"complete","matchedMessageCount":0,"messages":[]');
     expect(test.calls().map(call => call.args)).toEqual([['auth', 'status'], ['gmail', 'list_labels'], SEARCH, ['auth', 'status']]);
   });
 

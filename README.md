@@ -140,6 +140,8 @@ XDG_CONFIG_HOME="$BILLCUTTER_GWSCLI_CONFIG_HOME" \
 
 The profile must report `gmail.labels.readonly` and `gmail.messages.readonly`. Billcutter also allows `userinfo.email` and `userinfo.profile` and rejects any other grants before reading Gmail. Use supervised discovery if the dedicated OAuth client receives additional grants. Google's read grants cover the mailbox. Google supplies routing metadata for other messages in matching conversations. Billcutter discards messages outside the requested label and date window, and fetches individual bodies only after verifying membership. [Google Workspace CLI authorization](https://developers.google.com/workspace/guides/workspace-cli#sign-in-to-services) · [Gmail thread metadata](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_thread)
 
+During a read, `gwscli` may refresh tokens in the dedicated profile's cache. Set up credentials and sign in interactively using the commands above. Billcutter checks the granted scopes before reading Gmail and again before printing results. Its reads use the dedicated profile exclusively. [Google Workspace CLI token refresh](https://developers.google.com/workspace/guides/workspace-cli#sign-in-to-services)
+
 After building the CLI, pass the exact, case-sensitive label name as shown in Gmail.
 
 ```bash
@@ -149,7 +151,7 @@ node apps/cost-saver-agent/dist/cli.js gmail \
 
 The window starts at midnight UTC on `--since` and ends just before the run began, at whole-second precision. Billcutter verifies message metadata and sorts newest first, with the message ID breaking ties. It returns up to 25 messages by default (maximum 100). Add `--bodies` to fetch plain text, subject and attachment presence for the selected messages. Sender, subject and body are wrapped as untrusted text. A field marked `truncated` reached the local text cap. Keep saved output private and outside the checkout.
 
-JSON status `complete` covers the eligible results returned by Google. `limited` means the output cap excluded some eligible messages. Gmail search excludes drafts and normally excludes trash. Google may also filter messages, including spam or confidential content, without counting them in the response. Mailbox changes during pagination can affect the results. Reported omissions, incomplete metadata or a search that exceeds its work budget cause a nonzero exit with no partial JSON. [Gmail search coverage](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/search_threads)
+The numeric `matchedMessageCount` counts every eligible message found in Google's results before applying the output limit. JSON status `complete` includes all of those messages. `limited` means the output cap excluded some eligible messages. Gmail search excludes drafts and normally excludes trash. Google may also filter messages, including spam or confidential content, without counting them in the response. Mailbox changes during pagination can affect the results. Reported omissions, incomplete metadata or a search that exceeds its work budget cause a nonzero exit with no partial JSON. [Gmail search coverage](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/search_threads)
 
 ### Read a dedicated Outlook billing folder locally
 

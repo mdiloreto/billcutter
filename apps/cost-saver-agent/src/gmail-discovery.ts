@@ -356,6 +356,7 @@ export async function readGmailMessages(options: GmailDiscoveryOptions, env: Env
       receivedSince: new Date(since).toISOString(),
       receivedBefore: new Date(until).toISOString(),
       status: matching.length > options.limit ? 'limited' : 'complete',
+      matchedMessageCount: matching.length,
       messages,
     };
   } finally {
