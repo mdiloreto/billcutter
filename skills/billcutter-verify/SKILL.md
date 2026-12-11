@@ -32,7 +32,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
   - `billcutter_profile_list` — inspect the tracked service baseline and renewal schedule.
   - `billcutter_savings_summary` — check verified savings and estimates by currency. Historical amounts that cannot be reconciled with a documented comparison and verified charge appear under `legacyByCurrency`.
 - **Write (`propose` scope)**:
-  - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. The tool returns the outcome from comparing the observed and promised amounts.
+  - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. The tool compares the observed and promised amounts and marks the case verified when the bill conforms. Use optional `settledClaim` only with confirmed resolution of its linked billing claim.
   - `billcutter_case_upsert` — enrich the returned claim by its `id`. Create a manual claim only when the evidence shows a discrepancy the amount comparison cannot detect.
   - `billcutter_profile_upsert` — update the verified recurring tax-inclusive monthly fee and expiry date when confirmed.
 
@@ -85,7 +85,11 @@ Evaluate the billed amount against the accepted case record:
 3. **Terms differ while the total is at or below the expected amount**:
    - Keep the original verification pending and explain the mismatch to the owner. If appropriate, create a separate planned claim in `ops` with the original ticket reference and sanitized evidence. The amount comparison would otherwise mark it verified.
 
-Each verification covers one bill. Retrying the already verified amount returns the same result. For a different amount, review the invoice and the existing verification with the owner.
+Each verification covers one bill. When an overcharge is corrected, recording the conforming amount keeps the linked claim open by default so a separate pending refund or credit can still be tracked.
+
+When the owner confirms the charge was fully reversed or the credit posted, record the conforming amount with `settledClaim: { claimId, note }`. Use the exact `followupCaseId` on the verification and a nonempty sanitized resolution note of at most 4,000 characters. This closes the linked open claim and appends the note while preserving its original estimate and terms. The response has `followupCase: null`. Use `billcutter_case_list` to inspect the closure.
+
+You can record settlement after the corrected amount was already verified by submitting that same amount with `settledClaim`. Retrying the same claim ID and trimmed note leaves the records unchanged. A different note or a reopened claim requires review with the owner. For a different observed amount after verification, review the invoice and the existing verification with the owner.
 
 ### Step 4 — Present Verification Report & Claim Brief to Owner
 

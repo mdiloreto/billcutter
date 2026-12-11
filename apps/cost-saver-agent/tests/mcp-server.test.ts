@@ -11,6 +11,7 @@ import {
   SCHEDULE_ID_RENEWAL_REMINDERS,
   SCHEDULE_ID_VERIFICATION_ALERTS,
   SCHEDULE_ID_WEEKLY_PROMO_DIGEST,
+  VerificationRecordOutputSchema,
   type BillcutterStore,
 } from '../src/index.js';
 
@@ -488,5 +489,64 @@ describe('Billcutter Domain MCP server', () => {
     expect(deliveredDigest?.metadata?.verifiedMonthlySavingsMinor).toBeNull();
     expect(deliveredDigest?.body).toContain('ARS 2500.00/mo (12-month run rate: ARS 30000.00)');
     expect(deliveredDigest?.body).toContain('USD 15.00/mo (12-month run rate: USD 180.00)');
+  });
+
+  it('rejects unsupported verified status and settles an explicitly linked claim through MCP', async () => {
+    const { store, server } = setupServer();
+    const { url } = await server.start();
+    const call = (name: string, args: Record<string, unknown>, token = PROPOSE_TOKEN) => postMcp(url, token, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    });
+    const caseInput = { kind: 'negotiation', providerSlug: 'example-isp', channel: 'web_chat', achievedMonthlyMinor: 450_000 };
+    const unverified = await call('billcutter_case_upsert', { ...caseInput, status: 'verified' });
+    expect(unverified.json.result?.isError).toBe(true);
+    expect(store.listCases()).toEqual([]);
+
+    const accepted = await call('billcutter_case_upsert', { ...caseInput, status: 'accepted_by_user' });
+    const { verification } = CaseUpsertOutputSchema.parse(accepted.json.result?.structuredContent);
+    const record = (args: Record<string, unknown>) => call('billcutter_verification_record', {
+      verificationId: verification?.id, observedAmountMinor: 450_000, ...args,
+    });
+    const overcharge = await record({ observedAmountMinor: 500_000 });
+    const disputed = VerificationRecordOutputSchema.parse(overcharge.json.result?.structuredContent);
+    const unrelated = disputed.followupCase;
+    if (unrelated === null) throw new Error('Expected a linked billing claim');
+
+    const claimId = `case_${LUHN_VALID_PAN}`;
+    store.db.prepare(`INSERT INTO cases (id, kind, provider_slug, channel, updated_at)
+      VALUES (?, 'billing_claim', ?, ?, ?)`).run(claimId, unrelated.providerSlug, unrelated.channel, unrelated.updatedAt);
+    store.db.prepare('UPDATE bill_verifications SET followup_case_id = ? WHERE id = ?')
+      .run(claimId, disputed.verification.id);
+    const note = 'Credit posted for June.';
+    for (const settledClaim of [
+      { claimId: unrelated.id, note },
+      { claimId: LUHN_VALID_PAN, note },
+      { claimId, note: LUHN_VALID_PAN },
+      { claimId, note: '   ' },
+      { claimId, note, extra: true },
+    ]) {
+      const invalid = await record({ settledClaim });
+      expect(invalid.json.result?.isError ?? (invalid.json.error !== undefined)).toBe(true);
+      expect(invalid.json.result?.content?.[0]?.text ?? invalid.json.error?.message).not.toContain(LUHN_VALID_PAN);
+    }
+    expect(store.getVerificationById(disputed.verification.id)?.status).toBe('discrepancy_opened');
+    expect(store.getCaseById(claimId)?.status).toBe('planned');
+
+    const corrected = await record({});
+    const verified = VerificationRecordOutputSchema.parse(corrected.json.result?.structuredContent);
+    expect(verified).toMatchObject({ verification: { status: 'verified' }, followupCase: null });
+    expect(store.getCaseById(claimId)?.status).toBe('planned');
+    const settlements = await Promise.all([
+      record({ settledClaim: { claimId, note } }),
+      record({ settledClaim: { claimId, note: ` ${note} ` } }),
+    ]);
+    for (const settled of settlements) {
+      expect(VerificationRecordOutputSchema.parse(settled.json.result?.structuredContent)).toEqual(verified);
+    }
+    const cases = await call('billcutter_case_list', { kind: 'billing_claim' }, READ_TOKEN);
+    expect(cases.json.result?.structuredContent?.cases).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: claimId, status: 'closed', terms: { untrusted: true, text: `Resolution: ${note}` } }),
+      unrelated,
+    ]));
   });
 });

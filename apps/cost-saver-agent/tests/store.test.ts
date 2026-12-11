@@ -495,6 +495,168 @@ describe('BillcutterStore', () => {
     }
   });
 
+  it('requires successful latest evidence to enter verified and preserves legacy same-status edits', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:', nowMs: () => Date.parse('2026-06-16T12:00:00.000Z') });
+    try {
+      const input = { ...comparisonCaseInput, status: 'planned' } as const;
+      expect(() => store.upsertCase({ ...input, status: 'verified' })).toThrow('successful latest bill verification');
+      const legacy = store.upsertCase(input).savingsCase;
+      store.db.prepare("UPDATE cases SET status = 'verified' WHERE id = ?").run(legacy.id);
+      expect(store.upsertCase({ ...input, id: legacy.id, status: 'verified', terms: 'Existing offer' })
+        .savingsCase).toMatchObject({ status: 'verified', terms: { text: 'Existing offer' } });
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(0);
+
+      const closed = store.upsertCase({ ...input, id: legacy.id, status: 'closed' }).savingsCase;
+      expect(() => store.upsertCase({ ...input, id: legacy.id, status: 'verified' }))
+        .toThrow('successful latest bill verification');
+      expect(store.getCaseById(legacy.id)).toEqual(closed);
+
+      const { verification } = store.upsertCase({ ...comparisonCaseInput, id: legacy.id });
+      if (verification === null) throw new Error('Expected a bill verification');
+      expect(() => store.upsertCase({ ...input, id: legacy.id, status: 'verified' }))
+        .toThrow('successful latest bill verification');
+      const recorded = store.recordBillVerification({ caseId: legacy.id, observedAmountMinor: 450_000 });
+      expect(recorded.parentCase.status).toBe('verified');
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+
+      const newerCheck = '2026-07-01T12:00:00.000Z';
+      const insertImported = store.db.prepare(`INSERT INTO bill_verifications
+        (id, case_id, expected_check_date, expected_amount_minor, observed_amount_minor, status, checked_at)
+        VALUES (?, ?, ?, 450000, ?, 'verified', ?)`);
+      insertImported.run('z-imported-earlier', legacy.id, '2000-01-01', null, newerCheck);
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+      insertImported.run('z-imported-failed', legacy.id, verification.expectedCheckDate, 550_000, newerCheck);
+      insertImported.run('a-imported-passed', legacy.id, verification.expectedCheckDate, 440_000, newerCheck);
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(0);
+      const setImportedAmount = store.db.prepare('UPDATE bill_verifications SET observed_amount_minor = ? WHERE id = ?');
+      setImportedAmount.run(null, 'z-imported-failed');
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(0);
+      store.upsertCase({ ...input, id: legacy.id, status: 'closed' });
+      expect(() => store.upsertCase({ ...input, id: legacy.id, status: 'verified' }))
+        .toThrow('successful latest bill verification');
+      setImportedAmount.run(450_000, 'z-imported-failed');
+      expect(store.upsertCase({ ...input, id: legacy.id, status: 'verified' }).savingsCase.status).toBe('verified');
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([440_000, 500_000])('keeps an old imported bill outcome from changing the latest result (%i)', (observedAmountMinor) => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const { savingsCase, verification } = store.upsertCase({
+        ...comparisonCaseInput, ...comparison, profileId: profile.id, expectedCheckDate: '2026-06-01',
+      });
+      if (verification === null) throw new Error('Expected a bill verification');
+      store.db.prepare(`INSERT INTO bill_verifications
+        (id, case_id, expected_check_date, expected_amount_minor)
+        VALUES ('latest-import', ?, '2026-07-01', 450000)`).run(savingsCase.id);
+      const latest = store.recordBillVerification({ verificationId: 'latest-import', observedAmountMinor: 450_000 });
+      const old = store.recordBillVerification({ verificationId: verification.id, observedAmountMinor });
+      expect(old.verification.status).toBe(observedAmountMinor > 450_000 ? 'discrepancy_opened' : 'verified');
+      expect(old.parentCase).toEqual(latest.parentCase);
+      expect(old.savingsEvent).toBeNull();
+      expect(store.listSavingsEvents()).toEqual([]);
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([false, true])('settles only the exact open claim and safely replays a resolution (verified first: %s)', (verifyFirst) => {
+    let clock = Date.parse('2026-06-16T12:00:00.000Z');
+    const store = openBillcutterStore({ dbPath: ':memory:', nowMs: () => clock });
+    try {
+      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const { savingsCase } = store.upsertCase({
+        ...comparisonCaseInput, ...comparison, profileId: profile.id, validUntil: '2026-06-15',
+      });
+      const discrepancy = store.recordBillVerification({ caseId: savingsCase.id, observedAmountMinor: 500_000 });
+      const claim = discrepancy.followupCase;
+      if (claim === null) throw new Error('Expected a linked billing claim');
+
+      const claimInput = { id: claim.id, kind: 'billing_claim', providerSlug: claim.providerSlug, channel: claim.channel } as const;
+      const unrelated = store.upsertCase({ ...claimInput, id: 'unrelated-claim', profileId: profile.id }).savingsCase;
+      const correction = { verificationId: discrepancy.verification.id, observedAmountMinor: 445_000, currency: 'ARS' };
+      const resolved = { ...correction, settledClaim: { claimId: claim.id, note: '  Credit posted for June.  ' } };
+      const snapshot = () => ({ cases: store.listCases(), verifications: store.listVerifications(), events: store.listSavingsEvents() });
+      const disputed = snapshot();
+      expect(() => store.recordBillVerification({ ...resolved, observedAmountMinor: 500_000 })).toThrow('conforming');
+      expect(() => store.recordBillVerification({ ...resolved, currency: 'USD' })).toThrow('currency');
+      expect(() => store.recordBillVerification({ ...resolved, settledClaim: { ...resolved.settledClaim, claimId: unrelated.id } }))
+        .toThrow('linked billing claim');
+      for (const note of ['   ', 'a'.repeat(4001)]) {
+        expect(() => store.recordBillVerification({ ...resolved, settledClaim: { claimId: claim.id, note } }))
+          .toThrow('nonempty sanitized note');
+      }
+      expect(snapshot()).toEqual(disputed);
+
+      store.upsertCase({ ...claimInput, status: 'closed', estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+      const manuallyClosed = snapshot();
+      expect(() => store.recordBillVerification(resolved)).toThrow('must be open');
+      expect(snapshot()).toEqual(manuallyClosed);
+      store.upsertCase({ ...claimInput, status: 'planned', estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+
+      const otherProfile = store.upsertProfile({ ...comparisonProfileInput, planLabel: 'Other service' }).profile;
+      store.upsertCase({ ...claimInput, profileId: otherProfile.id, estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+      const mismatched = snapshot();
+      expect(() => store.recordBillVerification(resolved)).toThrow('linked billing claim');
+      expect(snapshot()).toEqual(mismatched);
+      store.upsertCase({ ...claimInput, profileId: profile.id, estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+
+      if (!verifyFirst) {
+        store.db.exec(`CREATE TRIGGER reject_verification BEFORE UPDATE ON bill_verifications
+          WHEN NEW.status = 'verified' BEGIN SELECT RAISE(ABORT, 'Synthetic verification write failure'); END;`);
+        const beforeFailure = snapshot();
+        expect(() => store.recordBillVerification(resolved)).toThrow('Synthetic verification write failure');
+        expect(snapshot()).toEqual(beforeFailure);
+        store.db.exec('DROP TRIGGER reject_verification');
+      }
+
+      const corrected = verifyFirst ? store.recordBillVerification(correction) : null;
+      if (corrected !== null) {
+        expect(corrected).toMatchObject({ followupCase: null, verification: { status: 'verified', followupCaseId: claim.id } });
+        expect(store.getCaseById(claim.id)).toEqual(claim);
+      }
+
+      clock += 60_000;
+      const settlement = store.recordBillVerification(resolved);
+      expect(settlement).toMatchObject({
+        followupCase: null,
+        parentCase: { status: 'verified' },
+        verification: { status: 'verified', followupCaseId: claim.id },
+        savingsEvent: { monthlySavingsMinor: 115_000 },
+      });
+      if (corrected !== null) expect(settlement).toEqual(corrected);
+      expect(store.getCaseById(claim.id)).toEqual({
+        ...claim,
+        status: 'closed',
+        terms: { untrusted: true, text: `${claim.terms.text}\nResolution: Credit posted for June.` },
+        updatedAt: new Date(clock).toISOString(),
+      });
+      expect(store.getCaseById(unrelated.id)).toEqual(unrelated);
+
+      const afterSettlement = snapshot();
+      clock += 60_000;
+      expect(store.recordBillVerification({ ...resolved, settledClaim: { claimId: claim.id, note: 'Credit posted for June.' } }))
+        .toEqual(settlement);
+      expect(() => store.recordBillVerification({ ...resolved, settledClaim: { claimId: claim.id, note: 'Different credit' } }))
+        .toThrow('conflicts with a recorded claim resolution');
+      expect(() => store.recordBillVerification({ ...resolved, observedAmountMinor: 444_000 }))
+        .toThrow('Cannot change the observed amount');
+      expect(snapshot()).toEqual(afterSettlement);
+
+      store.upsertCase({ ...claimInput, status: 'disputed', estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+      const reopened = snapshot();
+      expect(() => store.recordBillVerification(resolved)).toThrow('conflicts with a recorded claim resolution');
+      expect(snapshot()).toEqual(reopened);
+    } finally {
+      store.close();
+    }
+  });
+
   it('confirms conforming bills without claiming savings from list prices, increases, or missing evidence', () => {
     const store = openBillcutterStore({ dbPath: ':memory:' });
     try {

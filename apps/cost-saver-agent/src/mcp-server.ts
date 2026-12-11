@@ -32,6 +32,7 @@ import {
   SavingsSummarySchema,
   ServiceCategorySchema,
   ServiceProfileSchema,
+  SettledClaimSchema,
   SourceTierSchema,
   VerificationStatusSchema,
   WeekdaySchema,
@@ -169,6 +170,7 @@ export const VerificationRecordInputSchema = z.strictObject({
   observedAmountMinor: z.number().int().min(0),
   currency: z.string().min(3).max(8).optional(),
   notes: z.string().max(4000).optional(),
+  settledClaim: SettledClaimSchema.optional(),
 });
 
 export const VerificationRecordOutputSchema = z.strictObject({
@@ -401,7 +403,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_case_upsert',
     title: 'Upsert Negotiation or Claim Case',
     description:
-      'Create or update a savings case. Accepting it creates a next-bill verification task. Supply comparisonAmountMinor and sanitized comparisonEvidence together at task creation to measure savings.',
+      'Create or update a savings case. Accepting it creates a next-bill verification task. Moving into verified requires a successful latest bill verification. Supply comparisonAmountMinor and sanitized comparisonEvidence together at task creation to measure savings.',
     requiredScope: 'propose',
     inputSchema: CaseUpsertInputSchema,
     outputSchema: CaseUpsertOutputSchema,
@@ -452,7 +454,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_verification_record',
     title: 'Record Bill Verification Result',
     description:
-      'Record the observed bill in the profile currency. A conforming bill creates savings only below the documented comparison amount. An overcharge opens a linked billing_claim.',
+      'Record the observed bill in the profile currency. A conforming bill creates savings only below the documented comparison amount. An overcharge opens a linked billing_claim. Supply settledClaim only when a corrected bill and a completed reversal or posted credit confirm that the linked claim is settled.',
     requiredScope: 'propose',
     inputSchema: VerificationRecordInputSchema,
     outputSchema: VerificationRecordOutputSchema,
@@ -463,13 +465,15 @@ export function createBillcutterDomainTools(
       openWorldHint: false,
     },
     handler: (input) => {
-      assertNoSensitiveData(input, 'billcutter_verification_record');
+      const { settledClaim, ...verificationInput } = input;
+      assertNoSensitiveData(verificationInput, 'billcutter_verification_record');
       return store.recordBillVerification({
         ...(input.verificationId !== undefined ? { verificationId: input.verificationId } : {}),
         ...(input.caseId !== undefined ? { caseId: input.caseId } : {}),
         observedAmountMinor: input.observedAmountMinor,
         ...(input.currency !== undefined ? { currency: input.currency } : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        ...(settledClaim !== undefined ? { settledClaim } : {}),
       });
     },
   });
