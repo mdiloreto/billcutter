@@ -801,6 +801,12 @@ export function createBillcutterStore(
   const stmtGetAnyVerificationByCase = db.prepare(
     `SELECT * FROM bill_verifications WHERE case_id = ? ORDER BY expected_check_date DESC LIMIT 1`,
   );
+  const stmtFindVerificationByProfile = db.prepare(
+    `SELECT 1
+     FROM cases JOIN bill_verifications ON bill_verifications.case_id = cases.id
+     WHERE cases.profile_id = ?
+     LIMIT 1`,
+  );
   const stmtInsertVerification = db.prepare(
     `INSERT INTO bill_verifications
        (id, case_id, expected_check_date, expected_amount_minor, observed_amount_minor,
@@ -896,6 +902,16 @@ export function createBillcutterStore(
         }
 
         if (existing !== null) {
+          // Verification rows use the currency of their linked profile.
+          if (
+            currency !== existing.currency.trim().toUpperCase() &&
+            stmtFindVerificationByProfile.get(existing.id) !== undefined
+          ) {
+            throw new AgentSdkError(
+              'ERR_VALIDATION',
+              'Cannot change the currency of a service profile with bill verifications',
+            );
+          }
           stmtUpdateProfile.run(
             providerSlug,
             country,
@@ -1110,6 +1126,23 @@ export function createBillcutterStore(
         const linkedProfile = profileId !== null ? getProfileById(profileId) : null;
         if (profileId !== null && linkedProfile === null) {
           throw new AgentSdkError('ERR_NOT_FOUND', `Service profile '${profileId}' not found`);
+        }
+        if (
+          existing !== null &&
+          profileId !== existing.profileId &&
+          stmtGetAnyVerificationByCase.get(existing.id) !== undefined
+        ) {
+          const previousProfile =
+            existing.profileId !== null ? getProfileById(existing.profileId) : null;
+          if (
+            previousProfile === null ||
+            previousProfile.currency.trim().toUpperCase() !== linkedProfile?.currency.trim().toUpperCase()
+          ) {
+            throw new AgentSdkError(
+              'ERR_VALIDATION',
+              'A case with a bill verification can only move between profiles in the same currency',
+            );
+          }
         }
 
         const status: CaseStatus = input.status ?? existing?.status ?? 'planned';

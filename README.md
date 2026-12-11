@@ -124,6 +124,9 @@ top-level amounts when the breakdown is empty and numeric totals for a single cu
 With multiple currencies, all three top-level amounts and the digest's top-level
 `verifiedMonthlySavingsMinor` are `null`. Annualized fields project the verified monthly
 rate over 12 months, including when a discount is scheduled to expire sooner.
+A profile with bill verifications keeps its currency. Existing verification rows
+use the currency of their linked profile. Review legacy records whose profile
+currency changed before using their amounts.
 
 ---
 
