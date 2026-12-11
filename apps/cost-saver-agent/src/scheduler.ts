@@ -143,9 +143,21 @@ export interface DispatchDigestResult {
   readonly matchedOpportunitiesCount: number;
 }
 
+// SIX ISO 4217 List One (2026-09-17). Keep two decimals for codes without a defined scale.
+const CURRENCY_DECIMALS = new Map<string, number>([
+  ['BIF', 0], ['CLP', 0], ['DJF', 0], ['GNF', 0], ['ISK', 0], ['JPY', 0],
+  ['KMF', 0], ['KRW', 0], ['PYG', 0], ['RWF', 0], ['UGX', 0], ['UYI', 0],
+  ['VND', 0], ['VUV', 0], ['XAF', 0], ['XOF', 0], ['XPF', 0],
+  ['BHD', 3], ['IQD', 3], ['JOD', 3], ['KWD', 3], ['LYD', 3], ['OMR', 3], ['TND', 3],
+  ['CLF', 4], ['UYW', 4],
+]);
+
 export function formatMinorAmount(minor: number, currency: string): string {
-  const major = (minor / 100).toFixed(2);
-  return `${currency.toUpperCase()} ${major}`;
+  const code = currency.toUpperCase();
+  const decimals = CURRENCY_DECIMALS.get(code) ?? 2;
+  const digits = String(Math.abs(minor)).padStart(decimals + 1, '0');
+  const major = decimals === 0 ? digits : `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
+  return `${code} ${minor < 0 ? '-' : ''}${major}`;
 }
 
 function formatSavingsReportAmount(amount: SavingsReportAmount, currency: string): string {

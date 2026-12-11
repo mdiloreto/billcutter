@@ -72,8 +72,9 @@ The report MUST project at most one active rate per profile from its latest regu
 - **THEN** `billcutter-agent` dispatches one idempotent renewal alert containing the provider, current negotiated price, expiry date, and suggested next command/skill to initiate renegotiation
 
 #### Scenario: Human-device WhatsApp command queries status or queues renewal intent
-- **WHEN** the owner sends `/status`, `/promos`, or `/renew <provider>` from their own device (`origin === "device"`) in the dedicated `bot` savings group
-- **THEN** `billcutter-agent` replies with a bounded summary or records a `planned` renewal case ready for the user's AI client without autonomously initiating outbound provider messages without a valid mandate
+- **WHEN** the owner sends `/status`, `/promos`, or `/renew <provider> [--profile <id>]` from their own device (`origin === "device"`) in the dedicated `bot` savings group
+- **THEN** `billcutter-agent` replies with a bounded summary or records a `planned` renewal case for the selected profile without autonomously initiating outbound provider messages
+- **AND** if several profiles match the provider, a missing or mismatched profile selection leaves the ledger unchanged
 
 ### Requirement: Strictly scoped billcutter Domain MCP surface
 `billcutter-agent` MUST expose a loopback Domain MCP server (`127.0.0.1:<port>/mcp`) with strict `read`, `propose`, and `notify` scopes covering `billcutter_profile_list`, `billcutter_opportunity_list`, `billcutter_case_list`, `billcutter_verification_list`, `billcutter_savings_summary`, `billcutter_savings_report`, `schedule_status` (`read`), `billcutter_profile_upsert`, `billcutter_opportunity_upsert`, `billcutter_case_upsert`, `billcutter_verification_record`, `billcutter_savings_evidence_record` (`propose`), and `billcutter_digest_enqueue` (`notify`), MUST register zero confirmation or irreversible-cancellation tools, and MUST satisfy Invariants I1–I5.

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
   AgentSdkError,
   openAgentStore,
@@ -887,7 +887,10 @@ export interface BillcutterStore {
   close(): void;
 
   // Service profiles
-  upsertProfile(input: UpsertProfileInput): { readonly profile: ServiceProfile; readonly created: boolean };
+  upsertProfile(input: UpsertProfileInput, source?: 'mcp'): {
+    readonly profile: ServiceProfile;
+    readonly created: boolean;
+  };
   getProfileById(id: string): ServiceProfile | null;
   listProfiles(filter?: ListProfilesFilter): ServiceProfile[];
 
@@ -900,7 +903,7 @@ export interface BillcutterStore {
   listOpportunities(filter?: ListOpportunitiesFilter): Opportunity[];
 
   // Cases
-  upsertCase(input: UpsertCaseInput): {
+  upsertCase(input: UpsertCaseInput, source?: 'mcp'): {
     readonly savingsCase: SavingsCase;
     readonly created: boolean;
     readonly verification: BillVerification | null;
@@ -911,7 +914,7 @@ export interface BillcutterStore {
   // Bill verifications
   getVerificationById(id: string): BillVerification | null;
   listVerifications(filter?: ListVerificationsFilter): BillVerification[];
-  recordBillVerification(input: RecordBillVerificationInput): RecordBillVerificationResult;
+  recordBillVerification(input: RecordBillVerificationInput, source?: 'mcp'): RecordBillVerificationResult;
 
   // Savings events & summaries
   listSavingsEvents(limit?: number): SavingsEvent[];
@@ -927,6 +930,22 @@ function makeOpaqueId(prefix: string): string {
 // Use the immutable ID for same-day imports so writing a result cannot reorder them.
 const LATEST_VERIFICATION_ORDER = 'expected_check_date DESC, id DESC';
 const SUCCESSFUL_VERIFICATION = "status = 'verified' AND observed_amount_minor <= expected_amount_minor";
+
+// Resolve selectors inside the write transaction so the lookup and write share the same SQLite lock.
+function selectorForSensitiveScan(
+  selector: string | null | undefined,
+  prefix: 'prof' | 'case' | 'ver',
+  lookup: StatementSync,
+): string | null | undefined {
+  if (
+    typeof selector === 'string' &&
+    new RegExp(`^${prefix}_[0-9a-f]{16}$`).test(selector) &&
+    lookup.get(selector) !== undefined
+  ) {
+    return undefined;
+  }
+  return selector;
+}
 
 export function createBillcutterStore(
   agentStore: AgentStore,
@@ -1152,38 +1171,40 @@ export function createBillcutterStore(
       agentStore.close();
     },
 
-    upsertProfile(input): { readonly profile: ServiceProfile; readonly created: boolean } {
-      // Fail-closed sensitive-data tripwire BEFORE touching SQLite.
-      assertNoSensitiveData(input, 'profile');
-
-      const providerSlug = normalizeProviderSlug(input.providerSlug);
-      const country = input.country.trim().toUpperCase();
-      const planLabel = input.planLabel.trim();
-      const currency = input.currency.trim().toUpperCase();
-      const activeDiscountPct = input.activeDiscountPct ?? 0;
-      const discountExpiresOn = input.discountExpiresOn ?? null;
-      const billingDayOfMonth = input.billingDayOfMonth ?? null;
-      const notes = input.notes ?? '';
-
-      if (discountExpiresOn !== null && !isValidIsoDate(discountExpiresOn)) {
-        throw new AgentSdkError(
-          'ERR_VALIDATION',
-          `Invalid discountExpiresOn date '${discountExpiresOn}'`,
-        );
-      }
-      if (
-        billingDayOfMonth !== null &&
-        (!Number.isInteger(billingDayOfMonth) || billingDayOfMonth < 1 || billingDayOfMonth > 31)
-      ) {
-        throw new AgentSdkError(
-          'ERR_VALIDATION',
-          `Invalid billingDayOfMonth '${billingDayOfMonth}' (expected 1..31)`,
-        );
-      }
-
-      const updatedAt = new Date(nowMs()).toISOString();
-
+    upsertProfile(input, source): { readonly profile: ServiceProfile; readonly created: boolean } {
       return agentStore.inTransaction(() => {
+        assertNoSensitiveData({
+          ...input,
+          id: selectorForSensitiveScan(input.id, 'prof', stmtGetProfileById),
+        }, source === 'mcp' ? 'billcutter_profile_upsert' : 'profile');
+
+        const providerSlug = normalizeProviderSlug(input.providerSlug);
+        const country = input.country.trim().toUpperCase();
+        const planLabel = input.planLabel.trim();
+        const currency = input.currency.trim().toUpperCase();
+        const activeDiscountPct = input.activeDiscountPct ?? 0;
+        const discountExpiresOn = input.discountExpiresOn ?? null;
+        const billingDayOfMonth = input.billingDayOfMonth ?? null;
+        const notes = input.notes ?? '';
+
+        if (discountExpiresOn !== null && !isValidIsoDate(discountExpiresOn)) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            `Invalid discountExpiresOn date '${discountExpiresOn}'`,
+          );
+        }
+        if (
+          billingDayOfMonth !== null &&
+          (!Number.isInteger(billingDayOfMonth) || billingDayOfMonth < 1 || billingDayOfMonth > 31)
+        ) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            `Invalid billingDayOfMonth '${billingDayOfMonth}' (expected 1..31)`,
+          );
+        }
+
+        const updatedAt = new Date(nowMs()).toISOString();
+
         let existing: ServiceProfile | null;
         if (input.id !== undefined) {
           existing = getProfileById(input.id);
@@ -1392,43 +1413,47 @@ export function createBillcutterStore(
       return rows.map(mapOpportunityRow);
     },
 
-    upsertCase(input): {
+    upsertCase(input, source): {
       readonly savingsCase: SavingsCase;
       readonly created: boolean;
       readonly verification: BillVerification | null;
     } {
-      assertNoSensitiveData(input, 'case');
-
-      const comparisonAmount = input.comparisonAmountMinor;
-      const comparisonEvidence = input.comparisonEvidence?.trim();
-      if (
-        (comparisonAmount === undefined) !== (comparisonEvidence === undefined) ||
-        (comparisonAmount !== undefined && (!Number.isSafeInteger(comparisonAmount) || comparisonAmount < 0)) ||
-        (comparisonEvidence !== undefined && (comparisonEvidence.length === 0 || comparisonEvidence.length > 4_000))
-      ) {
-        throw new AgentSdkError(
-          'ERR_VALIDATION',
-          'Provide a non-negative comparisonAmountMinor and nonempty sanitized comparisonEvidence together',
-        );
-      }
-
-      const providerSlug = normalizeProviderSlug(input.providerSlug);
-      const validUntil = input.validUntil ?? null;
-      if (validUntil !== null && !isValidIsoDate(validUntil)) {
-        throw new AgentSdkError('ERR_VALIDATION', `Invalid validUntil date '${validUntil}'`);
-      }
-      if (input.expectedCheckDate !== undefined && !isValidIsoDate(input.expectedCheckDate)) {
-        throw new AgentSdkError(
-          'ERR_VALIDATION',
-          `Invalid expectedCheckDate '${input.expectedCheckDate}'`,
-        );
-      }
-
-      const now = nowMs();
-      const nowIso = new Date(now).toISOString();
-      const todayLocal = formatLocalIsoDate(now, timezone);
-
       return agentStore.inTransaction(() => {
+        assertNoSensitiveData({
+          ...input,
+          id: selectorForSensitiveScan(input.id, 'case', stmtGetCaseById),
+          profileId: selectorForSensitiveScan(input.profileId, 'prof', stmtGetProfileById),
+        }, source === 'mcp' ? 'billcutter_case_upsert' : 'case');
+
+        const comparisonAmount = input.comparisonAmountMinor;
+        const comparisonEvidence = input.comparisonEvidence?.trim();
+        if (
+          (comparisonAmount === undefined) !== (comparisonEvidence === undefined) ||
+          (comparisonAmount !== undefined && (!Number.isSafeInteger(comparisonAmount) || comparisonAmount < 0)) ||
+          (comparisonEvidence !== undefined && (comparisonEvidence.length === 0 || comparisonEvidence.length > 4_000))
+        ) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'Provide a non-negative comparisonAmountMinor and nonempty sanitized comparisonEvidence together',
+          );
+        }
+
+        const providerSlug = normalizeProviderSlug(input.providerSlug);
+        const validUntil = input.validUntil ?? null;
+        if (validUntil !== null && !isValidIsoDate(validUntil)) {
+          throw new AgentSdkError('ERR_VALIDATION', `Invalid validUntil date '${validUntil}'`);
+        }
+        if (input.expectedCheckDate !== undefined && !isValidIsoDate(input.expectedCheckDate)) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            `Invalid expectedCheckDate '${input.expectedCheckDate}'`,
+          );
+        }
+
+        const now = nowMs();
+        const nowIso = new Date(now).toISOString();
+        const todayLocal = formatLocalIsoDate(now, timezone);
+
         const existing = input.id !== undefined ? getCaseById(input.id) : null;
         const existingVerificationRaw = existing === null
           ? undefined
@@ -1702,34 +1727,38 @@ export function createBillcutterStore(
       return rows.map(mapVerificationRow);
     },
 
-    recordBillVerification(input): RecordBillVerificationResult {
-      const { settledClaim, ...verificationInput } = input;
-      assertNoSensitiveData(verificationInput, 'verification');
-
-      if (!Number.isInteger(input.observedAmountMinor) || input.observedAmountMinor < 0) {
-        throw new AgentSdkError(
-          'ERR_VALIDATION',
-          'observedAmountMinor must be a non-negative integer',
-        );
-      }
-      if (input.verificationId === undefined && input.caseId === undefined) {
-        throw new AgentSdkError(
-          'ERR_VALIDATION',
-          'Either verificationId or caseId must be provided',
-        );
-      }
-      const settlement = SettledClaimSchema.optional().safeParse(settledClaim);
-      if (!settlement.success) {
-        throw new AgentSdkError(
-          'ERR_VALIDATION',
-          'settledClaim requires a claim ID and a nonempty sanitized note of at most 4000 characters',
-        );
-      }
-      assertNoSensitiveData(settlement.data?.note, 'verification.settledClaim.note');
-
-      const nowIso = new Date(nowMs()).toISOString();
-
+    recordBillVerification(input, source): RecordBillVerificationResult {
       return agentStore.inTransaction(() => {
+        const { settledClaim, ...verificationInput } = input;
+        assertNoSensitiveData({
+          ...verificationInput,
+          verificationId: selectorForSensitiveScan(input.verificationId, 'ver', stmtGetVerificationById),
+          caseId: selectorForSensitiveScan(input.caseId, 'case', stmtGetCaseById),
+        }, source === 'mcp' ? 'billcutter_verification_record' : 'verification');
+
+        if (!Number.isInteger(input.observedAmountMinor) || input.observedAmountMinor < 0) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'observedAmountMinor must be a non-negative integer',
+          );
+        }
+        if (input.verificationId === undefined && input.caseId === undefined) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'Either verificationId or caseId must be provided',
+          );
+        }
+        const settlement = SettledClaimSchema.optional().safeParse(settledClaim);
+        if (!settlement.success) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'settledClaim requires a claim ID and a nonempty sanitized note of at most 4000 characters',
+          );
+        }
+        assertNoSensitiveData(settlement.data?.note, 'verification.settledClaim.note');
+
+        const nowIso = new Date(nowMs()).toISOString();
+
         let verification: BillVerification | null = null;
         if (input.verificationId !== undefined) {
           verification = getVerificationById(input.verificationId);
