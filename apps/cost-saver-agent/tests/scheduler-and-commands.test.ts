@@ -19,6 +19,7 @@ import {
   createBillcutterCommandHandler,
   createBillcutterNotificationSinks,
   createBillcutterScheduler,
+  formatMinorAmount,
   openBillcutterStore,
   type BillcutterAgent,
   type BillcutterStore,
@@ -113,6 +114,17 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
         rmSync(dir, { recursive: true, force: true });
       }
     }
+  });
+
+  it('formats minor units using the currency precision and preserves legacy codes', () => {
+    expect(formatMinorAmount(123_456, 'clp')).toBe('CLP 123456');
+    expect(formatMinorAmount(7, 'KWD')).toBe('KWD 0.007');
+    expect(formatMinorAmount(7, 'IQD')).toBe('IQD 0.007');
+    expect(formatMinorAmount(123_456, 'COP')).toBe('COP 1234.56');
+    expect(formatMinorAmount(7, 'UYW')).toBe('UYW 0.0007');
+    expect(formatMinorAmount(5_635_799, 'ARS')).toBe('ARS 56357.99');
+    expect(formatMinorAmount(1, 'TEST')).toBe('TEST 0.01');
+    expect(formatMinorAmount(Number.MAX_SAFE_INTEGER, 'USD')).toBe('USD 90071992547409.91');
   });
 
   it('refuses personal account role fail-closed for proactive notification sinks', () => {
@@ -465,6 +477,29 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     expect(cases[0]?.status).toBe('planned');
     expect(cases[0]?.profileId).toBe(profile.id);
     // Zero autonomous provider outbox messages were enqueued by /renew
+    expect(store.agentStore.listPendingOutbox(50)).toHaveLength(0);
+
+    const { profile: mobile } = store.upsertProfile({
+      id: 'example mobile', providerSlug: 'movistar', country: 'AR', category: 'telco', planLabel: 'Móvil',
+      currency: 'ARS', baselineMonthlyMinor: 5_000_000, currentMonthlyMinor: 4_000_000,
+    });
+    const renewAsOwner = (messageId: string, text: string) => {
+      const replies: RecordedReply[] = [];
+      expect(handler(makePullContext(store, buildInboundMessage({
+        messageId, text, timestamp: freshTimestamp, participantAliasId: OWNER_PARTICIPANT_ALIAS,
+      }), replies))).toBe('processed');
+      return replies[0]?.text;
+    };
+    const casesBeforeSelection = store.listCases();
+    const choices = renewAsOwner('msg_renew_ambiguous', '/renew movistar');
+    expect(choices).toContain(`Fibra 300: ${profile.id}`);
+    expect(choices).toContain(`Móvil: ${mobile.id}`);
+    expect(renewAsOwner('msg_renew_wrong_profile', `/renew claro --profile ${mobile.id}`)).toContain('No matching profile');
+    expect(renewAsOwner('msg_renew_unknown_option', `/renew movistar --PROFILE ${mobile.id}`)).toContain('Usage:');
+    expect(renewAsOwner('msg_renew_short_option', `/renew movistar -profile ${mobile.id}`)).toContain('Usage:');
+    expect(store.listCases()).toEqual(casesBeforeSelection);
+    expect(renewAsOwner('msg_renew_mobile', `/renew movistar --profile ${mobile.id}`)).toContain('Linked profile: Móvil');
+    expect(store.listCases().find((row) => row.profileId === mobile.id)?.status).toBe('planned');
     expect(store.agentStore.listPendingOutbox(50)).toHaveLength(0);
 
     // 5. Verified human-device /help
