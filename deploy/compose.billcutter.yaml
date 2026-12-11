@@ -1,21 +1,46 @@
 # Hardened Docker Compose overlay for billcutter-agent (@billcutter/cost-saver-agent).
 #
 # Usage:
-#   docker compose -f deploy/compose.billcutter.yaml up -d
+#   After building the checkout and exporting an MCP token:
+#   docker compose -f deploy/compose.billcutter.yaml up -d --wait billcutter-agent
 #
-# Security guarantees:
+# Agent security guarantees:
 # - Non-root UID/GID 10001:10001
 # - Read-only root filesystem (`read_only: true`) with bounded noexec/nosuid `/tmp`
 # - All Linux capabilities dropped (`cap_drop: [ALL]`) and `no-new-privileges:true`
 # - Host-network loopback binding (`network_mode: host` with `BILLCUTTER_HOST` strictly pinned to `127.0.0.1`) — never exposed to LAN / 0.0.0.0
 # - Local SQLite state persisted in a dedicated named volume (`billcutter-data`)
 
+x-billcutter-user: &billcutter-user "10001:10001"
+
 services:
+  billcutter-volume-init:
+    image: node:24-alpine
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+    environment:
+      BILLCUTTER_VOLUME_OWNER: *billcutter-user
+    volumes:
+      - billcutter-data:/state
+    command: ["sh", "-ec", 'chown "$$BILLCUTTER_VOLUME_OWNER" /state; chmod 0700 /state']
+    restart: "no"
+
   billcutter-agent:
     image: node:24-alpine
     container_name: billcutter-agent
     working_dir: /app
-    user: "10001:10001"
+    user: *billcutter-user
+    depends_on:
+      billcutter-volume-init:
+        condition: service_completed_successfully
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -29,6 +54,9 @@ services:
       BILLCUTTER_HOST: "127.0.0.1"
       BILLCUTTER_PORT: "8796"
       BILLCUTTER_DB_PATH: "/var/lib/billcutter/billcutter.sqlite"
+      BILLCUTTER_READ_TOKEN: "${BILLCUTTER_READ_TOKEN:-}"
+      BILLCUTTER_PROPOSE_TOKEN: "${BILLCUTTER_PROPOSE_TOKEN:-}"
+      BILLCUTTER_NOTIFY_TOKEN: "${BILLCUTTER_NOTIFY_TOKEN:-}"
       TZ: "${TZ:-UTC}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
       # Optional loopback-only proactive notification sink wiring:
