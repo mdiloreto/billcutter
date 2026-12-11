@@ -139,6 +139,74 @@ describe('BillcutterStore', () => {
     }
   });
 
+  it('preserves a legacy inverted window on unrelated refreshes and accepts a corrected bound', () => {
+    const store = openBillcutterStore({
+      dbPath: ':memory:',
+      nowMs: () => Date.parse('2026-06-15T12:00:00.000Z'),
+    });
+    try {
+      const input = {
+        dedupKey: 'legacy-window',
+        providerSlug: 'example-isp',
+        title: 'Supplier promotion',
+        details: 'Initial supplier terms',
+        benefitType: 'discount_pct',
+        sourceTier: 'public_web',
+      } as const;
+      const { opportunity } = store.upsertOpportunity(input);
+      expect(opportunity).toMatchObject({
+        validFrom: null, validUntil: null, applicableDays: [], capMinor: null, status: 'active',
+      });
+      store.db.prepare('UPDATE opportunities SET valid_from = ?, valid_until = ?, cap_minor = ? WHERE id = ?')
+        .run('2026-06-30', '2026-06-01', 12_345, opportunity.id);
+
+      const refreshed = store.upsertOpportunity({ ...input, details: 'Revised supplier terms' }).opportunity;
+      expect(refreshed).toMatchObject({
+        id: opportunity.id,
+        validFrom: '2026-06-30',
+        validUntil: '2026-06-01',
+        capMinor: 12_345,
+        details: { untrusted: true, text: 'Revised supplier terms' },
+      });
+      expect(store.listOpportunities({ status: 'active' })).toEqual([refreshed]);
+      expect(store.listOpportunities({ activeOnly: true })).toEqual([]);
+      expect(store.getSavingsSummary().activeOpportunityCount).toBe(0);
+      expect(() => store.upsertOpportunity({ ...input, validUntil: '2026-06-15' }))
+        .toThrow('validFrom must be on or before validUntil');
+      expect(store.getOpportunityById(opportunity.id)).toEqual(refreshed);
+
+      const corrected = store.upsertOpportunity({ ...input, validFrom: '2026-06-01' }).opportunity;
+      expect(corrected).toMatchObject({ validFrom: '2026-06-01', validUntil: '2026-06-01', capMinor: 12_345 });
+      expect(store.listOpportunities({ activeOnly: true, asOfDate: '2026-06-01' })).toEqual([corrected]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('counts currently valid opportunities beyond the list limit', () => {
+    const store = openBillcutterStore({
+      dbPath: ':memory:',
+      nowMs: () => Date.parse('2026-06-15T12:00:00.000Z'),
+    });
+    try {
+      for (let index = 0; index < 501; index++) {
+        store.upsertOpportunity({
+          dedupKey: `promotion-${index}`,
+          providerSlug: 'example-isp',
+          title: 'Supplier promotion',
+          details: 'Supplier promotion terms',
+          benefitType: 'discount_pct',
+          sourceTier: 'public_web',
+          validUntil: '2026-06-15',
+        });
+      }
+      expect(store.listOpportunities({ activeOnly: true, limit: 500 })).toHaveLength(500);
+      expect(store.getSavingsSummary().activeOpportunityCount).toBe(501);
+    } finally {
+      store.close();
+    }
+  });
+
   it('tracks multi-channel case transitions and automatically creates next-bill verification on accepted_by_user', () => {
     let clock = Date.parse('2026-06-01T14:00:00.000Z');
     const store = openBillcutterStore({

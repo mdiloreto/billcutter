@@ -8,7 +8,10 @@ import {
   CaseUpsertOutputSchema,
   ERR_SENSITIVE_DATA_FORBIDDEN,
   openBillcutterStore,
+  OpportunityListOutputSchema,
+  OpportunityUpsertOutputSchema,
   ProfileUpsertOutputSchema,
+  SavingsSummarySchema,
   scanSensitiveData,
   SCHEDULE_ID_RENEWAL_REMINDERS,
   SCHEDULE_ID_VERIFICATION_ALERTS,
@@ -40,6 +43,14 @@ const CASE_FIXTURE = {
   kind: 'negotiation',
   providerSlug: PROFILE_FIXTURE.providerSlug,
   channel: 'web_chat',
+} as const;
+
+const OPPORTUNITY_FIXTURE = {
+  providerSlug: 'fixture-isp',
+  title: 'Example promotion',
+  details: 'Supplier promotion terms',
+  benefitType: 'discount_pct',
+  sourceTier: 'public_web',
 } as const;
 
 interface JsonRpcResponse {
@@ -154,7 +165,7 @@ describe('Billcutter Domain MCP server', () => {
     }
   });
 
-  function setupServer(nowMs = Date.parse('2026-06-01T12:00:00.000Z')): {
+  function setupServer(nowMs = () => Date.parse('2026-06-01T12:00:00.000Z')): {
     readonly store: BillcutterStore;
     readonly server: DomainMcpServer;
     readonly sinks: ReturnType<typeof createBillcutterNotificationSinks>;
@@ -162,20 +173,20 @@ describe('Billcutter Domain MCP server', () => {
     const store = openBillcutterStore({
       dbPath: ':memory:',
       timezone: 'America/Argentina/Buenos_Aires',
-      nowMs: () => nowMs,
+      nowMs,
     });
     activeStores.push(store);
 
     const sinks = createBillcutterNotificationSinks({
       agentId: 'billcutter',
       store: store.agentStore,
-      nowMs: () => nowMs,
+      nowMs,
     });
 
     const scheduler = createBillcutterScheduler(store, sinks, {
       agentId: 'billcutter',
       timezone: 'America/Argentina/Buenos_Aires',
-      nowMs: () => nowMs,
+      nowMs,
     });
 
     const server = createBillcutterMcpServer({
@@ -191,7 +202,7 @@ describe('Billcutter Domain MCP server', () => {
         { principal: 'proposer', scopes: ['read', 'propose'], token: PROPOSE_TOKEN },
         { principal: 'notifier', scopes: ['read', 'notify'], token: NOTIFY_TOKEN },
       ],
-      nowMs: () => nowMs,
+      nowMs,
     });
     activeServers.push(server);
 
@@ -585,6 +596,100 @@ describe('Billcutter Domain MCP server', () => {
     expect(store.getVerificationById(LEGACY_VERIFICATION_ID)).toMatchObject({ status: 'pending' });
     expect(store.listSavingsEvents()).toHaveLength(0);
     expect(totalChanges.get()).toEqual(changesBeforeCalls);
+  });
+
+  it('uses local today for the active list and summary on both sides of midnight', async () => {
+    let nowMs = Date.parse('2027-01-01T02:59:59.999Z');
+    const { store, server } = setupServer(() => nowMs);
+    const lastDay = '2026-12-31';
+    const nextDay = '2027-01-01';
+    for (const offer of [
+      { dedupKey: 'boundary', validFrom: lastDay, validUntil: lastDay, applicableDays: ['Mon'] },
+      { dedupKey: 'starts', status: 'discovered', validFrom: lastDay },
+      { dedupKey: 'past', validUntil: '2026-12-30' },
+      { dedupKey: 'upcoming', validFrom: nextDay },
+      { dedupKey: 'next-boundary', status: 'discovered', validFrom: nextDay, validUntil: nextDay },
+      { dedupKey: 'undated' },
+      { dedupKey: 'dismissed', status: 'dismissed', validUntil: lastDay },
+      { dedupKey: 'expired', status: 'expired' },
+    ] as const) {
+      store.upsertOpportunity({ ...OPPORTUNITY_FIXTURE, ...offer });
+    }
+
+    const { url } = await server.start();
+    const totalChanges = store.db.prepare('SELECT total_changes() AS changes');
+    const beforeReads = totalChanges.get();
+    const list = async (args: Record<string, unknown>) => {
+      const { json } = await callMcpTool(url, 'billcutter_opportunity_list', args, READ_TOKEN);
+      const { opportunities, count } = OpportunityListOutputSchema.parse(json.result?.structuredContent);
+      expect(count).toBe(opportunities.length);
+      return opportunities.map((offer) => offer.dedupKey).sort();
+    };
+    const activeCount = async () => {
+      const { json } = await callMcpTool(url, 'billcutter_savings_summary', {}, READ_TOKEN);
+      return SavingsSummarySchema.parse(json.result?.structuredContent).activeOpportunityCount;
+    };
+
+    expect(await list({ activeOnly: true })).toEqual(['boundary', 'starts', 'undated']);
+    expect(await activeCount()).toBe(3);
+
+    nowMs = Date.parse('2027-01-01T03:00:00.000Z');
+    expect(await list({ activeOnly: true })).toEqual(['next-boundary', 'starts', 'undated', 'upcoming']);
+    expect(await activeCount()).toBe(4);
+    expect(await list({ activeOnly: true, asOfDate: lastDay })).toEqual(['boundary', 'starts', 'undated']);
+    expect(await list({ activeOnly: true, status: 'dismissed' })).toEqual(['dismissed']);
+    expect(await list({ activeOnly: true, status: 'dismissed', asOfDate: nextDay })).toEqual([]);
+    expect(await list({ asOfDate: lastDay })).toEqual(['boundary', 'dismissed', 'expired', 'starts', 'undated']);
+    expect(await list({})).toHaveLength(8);
+    expect(totalChanges.get()).toEqual(beforeReads);
+  });
+
+  it('preserves omitted opportunity terms, validates changes atomically, and honors explicit clears through MCP', async () => {
+    const { store, server } = setupServer();
+    const { url } = await server.start();
+    const base = { ...OPPORTUNITY_FIXTURE, dedupKey: 'supplier-promotion' };
+    const upsert = (args: Record<string, unknown>) => callMcpTool(url, 'billcutter_opportunity_upsert', args);
+    const created = await upsert({
+      ...base,
+      validFrom: '2026-06-01',
+      validUntil: '2026-06-30',
+      applicableDays: ['Thu'],
+      capMinor: 12_000,
+      status: 'dismissed',
+    });
+    const original = OpportunityUpsertOutputSchema.parse(created.json.result?.structuredContent).opportunity;
+
+    const refreshed = await upsert({ ...base, details: 'Updated supplier terms' });
+    const refreshedResult = OpportunityUpsertOutputSchema.parse(refreshed.json.result?.structuredContent);
+    expect(refreshedResult).toEqual({
+      created: false,
+      opportunity: { ...original, details: { untrusted: true, text: 'Updated supplier terms' } },
+    });
+
+    const totalChanges = store.db.prepare('SELECT total_changes() AS changes');
+    const beforeRejections = totalChanges.get();
+    for (const invalid of [
+      { validFrom: '2026-07-01' },
+      { validUntil: '2026-05-31' },
+      { validUntil: '2026-06-31' },
+      { dedupKey: 'inverted-create', validFrom: '2026-06-30', validUntil: '2026-06-01' },
+    ]) {
+      const rejected = await upsert({ ...base, details: 'Rejected edit', ...invalid });
+      expect(rejected.json.result?.isError).toBe(true);
+      expect(rejected.json.result?.content?.[0]?.text).toContain('ERR_VALIDATION');
+    }
+    expect(totalChanges.get()).toEqual(beforeRejections);
+    expect(store.listOpportunities()).toEqual([refreshedResult.opportunity]);
+
+    const cleared = await upsert({
+      ...base, validFrom: null, validUntil: null, applicableDays: [], capMinor: null, status: 'active',
+    });
+    expect(OpportunityUpsertOutputSchema.parse(cleared.json.result?.structuredContent)).toMatchObject({
+      created: false,
+      opportunity: {
+        id: original.id, validFrom: null, validUntil: null, applicableDays: [], capMinor: null, status: 'active',
+      },
+    });
   });
 
   it('reports mixed-currency savings through MCP and the digest without a combined amount', async () => {

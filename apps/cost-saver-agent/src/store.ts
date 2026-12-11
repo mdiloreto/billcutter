@@ -454,6 +454,10 @@ export function computeNextBillingCheckDate(
 // SQLite Schema Migrations (Idempotent)
 // ============================================================================
 
+const ACTIVE_OPPORTUNITY_STATUS_SQL = "status IN ('discovered', 'active')";
+const OPPORTUNITY_DATE_SCOPE_SQL =
+  '(valid_from IS NULL OR valid_from <= ?) AND (valid_until IS NULL OR valid_until >= ?)';
+
 const BILLCUTTER_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS service_profiles (
   id TEXT PRIMARY KEY,
@@ -1048,26 +1052,35 @@ export function createBillcutterStore(
         throw new AgentSdkError('ERR_VALIDATION', 'Opportunity dedupKey must be non-empty');
       }
       const providerSlug = normalizeProviderSlug(input.providerSlug);
-      const validFrom = input.validFrom ?? null;
-      const validUntil = input.validUntil ?? null;
-      if (validFrom !== null && !isValidIsoDate(validFrom)) {
-        throw new AgentSdkError('ERR_VALIDATION', `Invalid validFrom date '${validFrom}'`);
-      }
-      if (validUntil !== null && !isValidIsoDate(validUntil)) {
-        throw new AgentSdkError('ERR_VALIDATION', `Invalid validUntil date '${validUntil}'`);
-      }
-
-      const applicableDays = input.applicableDays ? [...new Set(input.applicableDays)] : [];
-      const capMinor = input.capMinor ?? null;
-      const status: OpportunityStatus = input.status ?? 'active';
-      const updatedAt = new Date(nowMs()).toISOString();
+      const inputCap = typeof input.capMinor === 'number' ? Math.trunc(input.capMinor) : input.capMinor;
 
       return agentStore.inTransaction(() => {
-        const existingRaw = stmtGetOpportunityByDedup.get(dedupKey) as
-          | Record<string, unknown>
-          | undefined;
-        if (existingRaw !== undefined) {
-          const existing = mapOpportunityRow(existingRaw);
+        const existingRaw = stmtGetOpportunityByDedup.get(dedupKey);
+        const existing = existingRaw === undefined ? null : mapOpportunityRow(existingRaw);
+        const validFrom = input.validFrom === undefined ? existing?.validFrom ?? null : input.validFrom;
+        const validUntil = input.validUntil === undefined ? existing?.validUntil ?? null : input.validUntil;
+
+        // Allow unrelated edits to legacy inverted ranges until a date is supplied.
+        if (existing === null || input.validFrom !== undefined || input.validUntil !== undefined) {
+          if (validFrom !== null && !isValidIsoDate(validFrom)) {
+            throw new AgentSdkError('ERR_VALIDATION', `Invalid validFrom date '${validFrom}'`);
+          }
+          if (validUntil !== null && !isValidIsoDate(validUntil)) {
+            throw new AgentSdkError('ERR_VALIDATION', `Invalid validUntil date '${validUntil}'`);
+          }
+          if (validFrom !== null && validUntil !== null && validFrom > validUntil) {
+            throw new AgentSdkError('ERR_VALIDATION', 'validFrom must be on or before validUntil');
+          }
+        }
+
+        const applicableDays = input.applicableDays === undefined
+          ? existing?.applicableDays ?? []
+          : [...new Set(input.applicableDays)];
+        const capMinor = inputCap === undefined ? existing?.capMinor ?? null : inputCap;
+        const status = input.status ?? existing?.status ?? 'active';
+        const updatedAt = new Date(nowMs()).toISOString();
+
+        if (existing !== null) {
           stmtUpdateOpportunityByDedup.run(
             providerSlug,
             input.title,
@@ -1077,7 +1090,7 @@ export function createBillcutterStore(
             validFrom,
             validUntil,
             JSON.stringify(applicableDays),
-            capMinor !== null ? Math.trunc(capMinor) : null,
+            capMinor,
             status,
             updatedAt,
             dedupKey,
@@ -1101,7 +1114,7 @@ export function createBillcutterStore(
           validFrom,
           validUntil,
           JSON.stringify(applicableDays),
-          capMinor !== null ? Math.trunc(capMinor) : null,
+          capMinor,
           status,
           updatedAt,
         );
@@ -1130,17 +1143,17 @@ export function createBillcutterStore(
         clauses.push('source_tier = ?');
         params.push(filter.sourceTier);
       }
+      const activeOnly = filter?.status === undefined && filter?.activeOnly === true;
       if (filter?.status !== undefined) {
         clauses.push('status = ?');
         params.push(filter.status);
-      } else if (filter?.activeOnly === true) {
-        clauses.push("status IN ('discovered', 'active')");
+      } else if (activeOnly) {
+        clauses.push(ACTIVE_OPPORTUNITY_STATUS_SQL);
       }
-      if (filter?.asOfDate !== undefined) {
-        clauses.push('(valid_from IS NULL OR valid_from <= ?)');
-        params.push(filter.asOfDate);
-        clauses.push('(valid_until IS NULL OR valid_until >= ?)');
-        params.push(filter.asOfDate);
+      const asOfDate = filter?.asOfDate ?? (activeOnly ? formatLocalIsoDate(nowMs(), timezone) : undefined);
+      if (asOfDate !== undefined) {
+        clauses.push(OPPORTUNITY_DATE_SCOPE_SQL);
+        params.push(asOfDate, asOfDate);
       }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
       const limit = Math.max(1, Math.min(500, Math.trunc(filter?.limit ?? 100)));
@@ -1678,9 +1691,11 @@ export function createBillcutterStore(
       const profileCountRow = db
         .prepare('SELECT COUNT(*) AS cnt FROM service_profiles')
         .get() as Record<string, unknown>;
+      const todayLocal = formatLocalIsoDate(nowMs(), timezone);
       const activeOppRow = db
-        .prepare("SELECT COUNT(*) AS cnt FROM opportunities WHERE status IN ('discovered','active')")
-        .get() as Record<string, unknown>;
+        .prepare(`SELECT COUNT(*) AS cnt FROM opportunities
+                  WHERE ${ACTIVE_OPPORTUNITY_STATUS_SQL} AND ${OPPORTUNITY_DATE_SCOPE_SQL}`)
+        .get(todayLocal, todayLocal) as Record<string, unknown>;
       const openCaseRow = db
         .prepare(
           "SELECT COUNT(*) AS cnt FROM cases WHERE status IN ('planned','in_progress','awaiting_human','offer_received','accepted_by_user','verifying_bill','disputed')",
