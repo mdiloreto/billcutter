@@ -467,6 +467,26 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     // Zero autonomous provider outbox messages were enqueued by /renew
     expect(store.agentStore.listPendingOutbox(50)).toHaveLength(0);
 
+    const { profile: mobile } = store.upsertProfile({
+      providerSlug: 'movistar', country: 'AR', category: 'telco', planLabel: 'Móvil',
+      currency: 'ARS', baselineMonthlyMinor: 5_000_000, currentMonthlyMinor: 4_000_000,
+    });
+    const renewAsOwner = (messageId: string, text: string) => {
+      const replies: RecordedReply[] = [];
+      expect(handler(makePullContext(store, buildInboundMessage({
+        messageId, text, timestamp: freshTimestamp, participantAliasId: OWNER_PARTICIPANT_ALIAS,
+      }), replies))).toBe('processed');
+      return replies[0]?.text;
+    };
+    const choices = renewAsOwner('msg_renew_ambiguous', '/renew movistar');
+    expect(choices).toContain(`Fibra 300: ${profile.id}`);
+    expect(choices).toContain(`Móvil: ${mobile.id}`);
+    expect(renewAsOwner('msg_renew_wrong_profile', `/renew claro --profile ${mobile.id}`)).toContain('No matching profile');
+    expect(store.listCases()).toHaveLength(1);
+    expect(renewAsOwner('msg_renew_mobile', `/renew movistar --profile ${mobile.id}`)).toContain('Linked profile: Móvil');
+    expect(store.listCases().find((row) => row.profileId === mobile.id)?.status).toBe('planned');
+    expect(store.agentStore.listPendingOutbox(50)).toHaveLength(0);
+
     // 5. Verified human-device /help
     const helpReplies: RecordedReply[] = [];
     const helpOutcome = handler(
