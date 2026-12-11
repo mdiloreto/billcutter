@@ -478,13 +478,14 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
       }), replies))).toBe('processed');
       return replies[0]?.text;
     };
+    const casesBeforeSelection = store.listCases();
     const choices = renewAsOwner('msg_renew_ambiguous', '/renew movistar');
     expect(choices).toContain(`Fibra 300: ${profile.id}`);
     expect(choices).toContain(`Móvil: ${mobile.id}`);
     expect(renewAsOwner('msg_renew_wrong_profile', `/renew claro --profile ${mobile.id}`)).toContain('No matching profile');
     expect(renewAsOwner('msg_renew_unknown_option', `/renew movistar --PROFILE ${mobile.id}`)).toContain('Usage:');
     expect(renewAsOwner('msg_renew_short_option', `/renew movistar -profile ${mobile.id}`)).toContain('Usage:');
-    expect(store.listCases()).toHaveLength(1);
+    expect(store.listCases()).toEqual(casesBeforeSelection);
     expect(renewAsOwner('msg_renew_mobile', `/renew movistar --profile ${mobile.id}`)).toContain('Linked profile: Móvil');
     expect(store.listCases().find((row) => row.profileId === mobile.id)?.status).toBe('planned');
     expect(store.agentStore.listPendingOutbox(50)).toHaveLength(0);
