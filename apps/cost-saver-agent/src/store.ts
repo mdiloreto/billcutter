@@ -1726,6 +1726,7 @@ export function createBillcutterStore(
            FROM cases c
            LEFT JOIN service_profiles p ON p.id = c.profile_id
            WHERE c.status IN ('planned','in_progress','awaiting_human','offer_received','accepted_by_user','verifying_bill','disputed')
+             AND (p.id IS NOT NULL OR c.estimated_monthly_savings_minor > 0)
            GROUP BY COALESCE(p.currency, 'USD')`,
         )
         .all() as Record<string, unknown>[];

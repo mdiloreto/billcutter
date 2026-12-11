@@ -454,6 +454,39 @@ describe('BillcutterStore', () => {
     }
   });
 
+  it('counts open cases with no estimate without adding an unlinked currency', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const review = {
+        providerSlug: comparisonProfileInput.providerSlug,
+        kind: 'negotiation',
+        channel: 'web_chat',
+        status: 'awaiting_human',
+      } as const;
+      store.upsertCase({ ...review, profileId: profile.id });
+      const before = store.getSavingsSummary();
+      expect(before.byCurrency.map(({ currency }) => currency)).toEqual(['ARS']);
+      expect(before.verifiedMonthlySavingsMinor).toBe(0);
+
+      store.upsertCase(review);
+      store.upsertCase({ ...review, status: 'closed' });
+      expect(store.getSavingsSummary()).toEqual({
+        ...before,
+        openCaseCount: before.openCaseCount + 1,
+      });
+
+      store.upsertCase({ ...review, estimatedMonthlySavingsMinor: 125 });
+      expect(store.getSavingsSummary()).toMatchObject({
+        openCaseCount: before.openCaseCount + 2,
+        estimatedOpenMonthlySavingsMinor: null,
+        byCurrency: [before.byCurrency[0], { currency: 'USD', estimatedOpenMonthlySavingsMinor: 125 }],
+      });
+    } finally {
+      store.close();
+    }
+  });
+
   it('freezes a documented comparison and replays the same verified charge without changes', () => {
     let clock = Date.parse('2026-06-01T14:00:00.000Z');
     const store = openBillcutterStore({ dbPath: ':memory:', nowMs: () => clock });
