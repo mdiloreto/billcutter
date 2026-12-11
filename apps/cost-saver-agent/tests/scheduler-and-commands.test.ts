@@ -119,6 +119,9 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
   it('formats minor units using the currency precision and preserves legacy codes', () => {
     expect(formatMinorAmount(123_456, 'clp')).toBe('CLP 123456');
     expect(formatMinorAmount(7, 'KWD')).toBe('KWD 0.007');
+    expect(formatMinorAmount(7, 'IQD')).toBe('IQD 0.007');
+    expect(formatMinorAmount(123_456, 'COP')).toBe('COP 1234.56');
+    expect(formatMinorAmount(7, 'UYW')).toBe('UYW 0.0007');
     expect(formatMinorAmount(5_635_799, 'ARS')).toBe('ARS 56357.99');
     expect(formatMinorAmount(1, 'TEST')).toBe('TEST 0.01');
     expect(formatMinorAmount(Number.MAX_SAFE_INTEGER, 'USD')).toBe('USD 90071992547409.91');
