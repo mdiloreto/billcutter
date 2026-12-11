@@ -15,6 +15,7 @@ import {
   type DomainMcpScope,
   type DomainMcpTokenConfig,
 } from '@whatsapp-agents/sdk';
+import { GmailDiscoveryError, isGmailLabelName, readGmailMessages, type GmailDiscoveryOptions } from './gmail-discovery.js';
 import { isOutlookFolderId, readOutlookMessages, type OutlookDiscoveryOptions } from './outlook-discovery.js';
 import { createBillcutterAgent, type BillcutterAgentOptions } from './runtime.js';
 import {
@@ -41,6 +42,10 @@ export type ParsedCliArgs = ParsedLedgerArgs | {
   readonly command: 'outlook';
   readonly checkExpiries: false;
   readonly outlook: OutlookDiscoveryOptions;
+} | {
+  readonly command: 'gmail';
+  readonly checkExpiries: false;
+  readonly gmail: GmailDiscoveryOptions;
 };
 
 export function formatCliHelp(): string {
@@ -49,6 +54,7 @@ export function formatCliHelp(): string {
     '  billcutter-cli serve',
     '  billcutter-cli digest [--check-expiries] [--provider <slug>] [--as-of <YYYY-MM-DD>]',
     '  billcutter-cli outlook --folder <Graph folder ID> --since <YYYY-MM-DD> [--limit <n>]',
+    '  billcutter-cli gmail --label <exact Gmail label name> --since <YYYY-MM-DD> [--limit <n>] [--bodies]',
     '  billcutter-cli --help',
     '',
     'Environment variables:',
@@ -62,6 +68,8 @@ export function formatCliHelp(): string {
     '  BILLCUTTER_PROPOSE_TOKEN(_FILE)      Bearer token for read+propose scopes',
     '  BILLCUTTER_NOTIFY_TOKEN(_FILE)       Bearer token for read+notify scopes',
     '  BILLCUTTER_OUTLOOK_TOKEN(_FILE)      Externally issued Microsoft Graph mail access token',
+    '  BILLCUTTER_GWSCLI_BIN                Absolute path to the installed Google Workspace CLI',
+    '  BILLCUTTER_GWSCLI_CONFIG_HOME        Separate owner-private Google Workspace CLI config directory',
     '  BILLCUTTER_ICS_PATH                  Optional RFC 5545 .ics export file path',
     '  WA_GATEWAY_URL                       Optional WhatsApp gateway MCP endpoint URL',
     '  WA_REACTIVE_TOKEN(_FILE)             Optional WhatsApp reactive gateway token',
@@ -100,6 +108,35 @@ function parseOutlookArgs(args: readonly string[]): OutlookDiscoveryOptions {
   return { folder: values.folder, since: values.since, limit };
 }
 
+function parseGmailArgs(args: readonly string[]): GmailDiscoveryOptions {
+  let values: { label?: string; since?: string; limit?: string; bodies?: boolean };
+  try {
+    ({ values } = parseArgs({
+      args: [...args],
+      options: {
+        label: { type: 'string' },
+        since: { type: 'string' },
+        limit: { type: 'string' },
+        bodies: { type: 'boolean' },
+      },
+    }));
+  } catch {
+    throw new AgentSdkError('ERR_VALIDATION', 'Expected Gmail options --label, --since, and optional --limit and --bodies.');
+  }
+
+  if (values.label === undefined || !isGmailLabelName(values.label)) {
+    throw new AgentSdkError('ERR_VALIDATION', '--label requires an exact Gmail label name without control characters, quotes or backslashes.');
+  }
+  if (values.since === undefined || !isValidIsoDate(values.since)) {
+    throw new AgentSdkError('ERR_VALIDATION', '--since requires a valid YYYY-MM-DD date.');
+  }
+  const limit = values.limit === undefined ? 25 : Number(values.limit);
+  if ((values.limit !== undefined && !/^\d+$/.test(values.limit)) || limit < 1 || limit > 100) {
+    throw new AgentSdkError('ERR_VALIDATION', '--limit must be an integer between 1 and 100.');
+  }
+  return { label: values.label, since: values.since, limit, bodies: values.bodies ?? false };
+}
+
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   if (argv.length === 0) {
     return { command: 'help', checkExpiries: false };
@@ -122,6 +159,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       return { command: 'help', checkExpiries: false };
     }
     return { command: 'outlook', checkExpiries: false, outlook: parseOutlookArgs(argv.slice(1)) };
+  }
+
+  if (first === 'gmail') {
+    if (argv.includes('--help') || argv.includes('-h')) {
+      return { command: 'help', checkExpiries: false };
+    }
+    return { command: 'gmail', checkExpiries: false, gmail: parseGmailArgs(argv.slice(1)) };
   }
 
   if (first === 'digest') {
@@ -165,7 +209,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
   throw new AgentSdkError(
     'ERR_VALIDATION',
-    `Unknown command '${first ?? ''}'. Expected 'serve', 'digest', 'outlook', or '--help'.`,
+    `Unknown command '${first ?? ''}'. Expected 'serve', 'digest', 'outlook', 'gmail', or '--help'.`,
   );
 }
 
@@ -489,6 +533,18 @@ export async function runCli(
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Microsoft Graph request failed.';
       process.stderr.write(`Billcutter Outlook discovery failed: ${message}\n`);
+      return 1;
+    }
+  }
+
+  if (parsed.command === 'gmail') {
+    try {
+      const result = await readGmailMessages(parsed.gmail, env);
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      return CLI_EXIT_OK;
+    } catch (err) {
+      const message = err instanceof GmailDiscoveryError ? err.message : 'Unable to complete the local read.';
+      process.stderr.write(`Billcutter Gmail discovery failed: ${message}\n`);
       return 1;
     }
   }

@@ -57,7 +57,8 @@ Read the new billing cycle's invoice or statement using whichever discovery tier
   - Query native built-in Gmail, Outlook, or Google Drive connectors with targeted read-only billing terms (provider name, `"factura"`, `"resumen"`, `"statement"`, `"invoice"`, billing month).
   - Or inspect a user-supervised read-only webmail tab—strictly honoring the Anti-Homebanking Rule (never entering authenticated banking portals).
 - **Tier 2 — Unattended Read-Only `gwscli` or Isolated IMAP**:
-  - Read strictly from scoped read-only billing/statement labels or folders with zero write/send permissions.
+  - For Gmail on Linux, read the selected billing label with `node apps/cost-saver-agent/dist/cli.js gmail --label <user label> --since <YYYY-MM-DD> --bodies` and the separate read-only `gwscli` profile. If results are limited or the command fails, verify the invoice through a supervised source before recording an observation. [Gmail CLI setup](https://github.com/mdiloreto/billcutter#read-a-dedicated-gmail-billing-label-locally)
+  - For Outlook or isolated IMAP, use the read-only billing or statement folder. [Outlook CLI setup](https://github.com/mdiloreto/billcutter#read-a-dedicated-outlook-billing-folder-locally)
 
 Extract **only** sanitized billing facts from the statement:
 - Billing period / statement issue date and currency.
