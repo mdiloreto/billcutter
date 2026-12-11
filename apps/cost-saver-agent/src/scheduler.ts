@@ -142,8 +142,13 @@ export interface DispatchDigestResult {
 }
 
 export function formatMinorAmount(minor: number, currency: string): string {
-  const major = (minor / 100).toFixed(2);
-  return `${currency.toUpperCase()} ${major}`;
+  const code = currency.toUpperCase();
+  const decimals = /^[A-Z]{3}$/.test(code)
+    ? (new Intl.NumberFormat('en', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2)
+    : 2;
+  const digits = String(Math.abs(minor)).padStart(decimals + 1, '0');
+  const major = decimals === 0 ? digits : `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
+  return `${code} ${minor < 0 ? '-' : ''}${major}`;
 }
 
 /**
