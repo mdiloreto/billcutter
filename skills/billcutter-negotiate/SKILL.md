@@ -7,7 +7,7 @@ description: Four-phase resilient multi-channel negotiation, fee-waiver, billing
 
 ## Purpose
 
-Execute structured recurring-bill negotiations, bank fee waivers, billing discrepancy claims, and product cancellations on behalf of the owner across WhatsApp, supervised web chat, formal consumer-protection email, and human phone handoffs—while handing each state transition, channel pivot, and written term to the owner for recording in the separate `ops` session.
+Execute structured recurring-bill negotiations, bank fee waivers, billing discrepancy claims, and product cancellations across WhatsApp, supervised web chat, formal email, and owner-led calls or claim forms. Hand off case transitions and written terms to the owner for recording in the separate `ops` session.
 
 This skill works across Claude Desktop, Claude Code, OpenCode Desktop/CLI, Codex CLI, Cursor, Gemini CLI, and Hermes using the user's existing AI client connected to `billcutter-agent` and `wa-mcp-gateway`.
 
@@ -81,16 +81,16 @@ Execute only inside the provider's playbook `businessHours` and only after the o
 
 ### Phase 3 — Multi-Channel Pivot
 
-Pivot cleanly whenever the provider playbook OR live conversation evidence shows WhatsApp cannot reach an advisor who can resolve the request (for example, Santander redirecting to Online Banking web chat / `Superlínea`, Comafi requiring web chat + formal BCRA email, or ICBC restricting retention waivers to phone):
+When WhatsApp cannot reach an advisor who can resolve the request, follow the current contact routes in the provider playbook. For example, the owner can call Santander SuperLínea or file a claim through a channel published by Banco Comafi.
 
 1. **Stop retrying WhatsApp immediately**—never spam a non-escalating bot or burn mandate budget in loops.
-2. **Record the channel transition**: Hand off the next `channel`, `channelSwitchReason`, and any `ticketRef` to `ops` using the existing case ID so the ledger preserves its history.
+2. **Record the channel transition**: For a supported next channel, hand its `channel`, `channelSwitchReason`, and any `ticketRef` to `ops` using the existing case ID. For an owner-submitted form, hand off the filing method, date, and reference under the existing case.
 3. **Execute the appropriate target channel**:
    - **`web_chat` (Supervised browser online banking / portal chat)**:
      - Hand off to the owner to authenticate personally in their browser (respecting the **Strict Anti-Homebanking Rule**: the agent never enters credentials, tokens, or OTPs and never touches transfer/payment screens).
      - Provide copy-ready negotiation messages and competitor anchors turn by turn, and capture the written offer and `ticket_ref`/`gestionId` once received.
    - **`formal_email` (Written consumer-protection / regulatory claim)**:
-     - Draft a concise, factual formal email citing applicable consumer-protection rules (for example, in Argentina, BCRA *"Protección de los Usuarios de Servicios Financieros"* requiring a written claim number `<CASE_NUMBER>` and written confirmation of fee waivers or product cancellations) with the baseline fee, requested remedy, and billing period.
+     - If the provider lists email for the claim, prepare a factual draft with the baseline fee, requested remedy, billing period, and any applicable consumer-protection rules. Ask for a claim number and written confirmation of the outcome.
      - Present the draft to the owner for review and manual sending (zero autonomous outbound email transmission from this skill).
    - **`phone_human` (Structured owner call script)**:
      - Deliver a concise 1-page phone brief containing: verified official phone placeholder from the playbook (`<OFFICIAL_RETENTION_LINE>` / `<OFFICIAL_SUPPORT_PHONE>`), any collected `<CASE_NUMBER>`, current tax-inclusive fee, competitor anchor, stretch/floor targets, and the Written-Terms Checklist questions to confirm before hanging up.

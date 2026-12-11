@@ -7,7 +7,7 @@ businessHours:
   timezone: "America/Montevideo"
   windows:
     - days: [Mon, Tue, Wed, Thu, Fri]
-      start: "09:00"
+      start: "10:00"
       end: "18:00"
 verificationRequirement: "MANDATORY: Owner must confirm the official verified Itaú Uruguay WhatsApp Business channel (<OFFICIAL_VERIFIED_CHANNEL>) displays the official verification checkmark before first outreach."
 escalationTriggers:
@@ -19,17 +19,17 @@ hardStops:
   - "Never log into authenticated online banking or share passwords, tokens, OTPs, CVVs, card numbers, or selfies"
   - "Never accept a binding plan change, fee condition, or account closure without explicit owner approval"
   - "Never lie if directly asked whether an automated assistant is helping draft messages"
-lastVerified: "2026-12-09"
+lastVerified: "2026-12-11"
 ---
 
 # Itaú Uruguay — Cross-Border USD & Local Account Fee Review Playbook
 
-Covers maintenance-fee (`comisión / mantenimiento de cuenta`) reviews for USD and local-currency (UYU) accounts or card bundles with Itaú Uruguay via `<OFFICIAL_VERIFIED_CHANNEL>`. Uses `recommendedAccountRole: personal` under a short-lived, single-alias, rate-paced mandate because bank support correlates with the customer's registered phone.
+Covers maintenance fees for USD and UYU accounts and card bundles. Itaú publishes specialist WhatsApp support for Paquete Full from 10:00 to 18:00 Montevideo time, Monday through Friday. Use the general phone or inquiry and claim forms for other accounts. [Paquete Full](https://www.itau.com.uy/inst/paquetefull.html) · [General customer support](https://www.itau.com.uy/inst/atencionParaTi.html)
 
 ## Menu Navigation
 
 - Verify the official green checkmark for `<OFFICIAL_VERIFIED_CHANNEL>` before initiating outreach.
-- Contact inside weekday business hours (`Mon–Fri 09:00–18:00 America/Montevideo`) so a human account advisor is available.
+- Use the playbook window for the Paquete Full team. Confirm eligibility and the official channel with the owner.
 - When interactive WhatsApp menus (`buttons` or `list`) appear, attempt `wa_menu_reply` while fresh; if expired or `ERR_UNSUPPORTED_OPERATION`, send the matching option text or number via `wa_send_text` with a fresh idempotency key and record the fallback.
 - If the automated flow resets after idle timeout, re-enter cleanly stating you want to review maintenance fees for your USD/UYU account plan with a human advisor.
 
@@ -49,7 +49,7 @@ Covers maintenance-fee (`comisión / mantenimiento de cuenta`) reviews for USD a
 
 ## Written-Terms Checklist
 
-Before escalating an offer to the owner for explicit approval, capture in writing and record via `billcutter_case_upsert`:
+Capture the terms in writing and give the owner a sanitized summary to record with `billcutter_case_upsert` in a separate `ops` session.
 
 - [ ] Written case / management reference number (`<CASE_NUMBER>`)
 - [ ] Exact **tax-inclusive monthly or annual fee** in exact currency (USD and/or UYU) for current vs proposed tier
@@ -67,6 +67,6 @@ Before escalating an offer to the owner for explicit approval, capture in writin
 
 ## Fallback Channels
 
-- Official WhatsApp Business channel: `<OFFICIAL_VERIFIED_CHANNEL>` (mandatory verified checkmark).
+- Paquete Full WhatsApp team. Verify the official channel and checkmark before first contact.
 - Official customer support phone line: `<OFFICIAL_SUPPORT_PHONE>` (hand off to owner with `<CASE_NUMBER>` and collected fee/tier questions if chat cannot process the waiver).
 - Official branch / relationship executive channel: human-only fallback for formal cross-border account tier changes or closures.

@@ -20,7 +20,7 @@ antes de usar los totales para presupuestar.
 
 ## Guías de atención en Latinoamérica
 
-Las guías proporcionan rutas de atención, frases para pedir una revisión del precio o de las comisiones y canales alternativos.
+Las guías enlazan las fuentes públicas de los canales de atención e incluyen frases para pedir una revisión del precio o de las comisiones. `lastVerified` indica la fecha del cotejo de esas fuentes. Antes de contactar al proveedor, confirmá la disponibilidad para tu servicio o paquete y seguí las opciones que muestre el menú.
 
 | País | Guías disponibles |
 | --- | --- |

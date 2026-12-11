@@ -22,24 +22,24 @@ hardStops:
   - "Never accept a binding plan modification, new paid add-on, port-out cancellation, or service termination without explicit owner approval"
   - "Never share account passwords, OTPs, SMS verification codes, credit card data, or biometric selfies"
   - "Never lie if directly asked whether an automated assistant is helping compose messages"
-lastVerified: "2026-12-09"
+lastVerified: "2026-12-11"
 ---
 
 # Movistar Argentina — Fiber & Mobile Bundle Retention Playbook
 
-Covers recurring retention reviews for Movistar Fibra (home fiber) and Movistar Móvil (single or multi-line bundles) via `<OFFICIAL_VERIFIED_CHANNEL>`. Movistar typically validates the customer's registered line, so `recommendedAccountRole: personal` applies under a short-lived, single-alias, rate-paced mandate.
+Covers price reviews for Movistar Fibra and Movistar Móvil. Movistar publishes a WhatsApp sales channel that includes plan changes. For existing-service support, Movistar lists Mi Movistar and phone channels. [WhatsApp sales](https://www.movistar.com.ar/promociones/ventas-por-whatsapp) · [Customer support channels](https://ayuda.movistar.com.ar/pregunta/cuales-son-los-canales-de-contacto-con-movistar.html)
 
 ## Menu Navigation
 
-- Start inside business hours (`America/Argentina/Buenos_Aires`) with a concise greeting specifying the service type (`Fibra`, `Móvil`, or `Fibra + Móvil`).
-- When the WhatsApp Business bot presents interactive `buttons` or `list` options (e.g., `Facturación`, `Mi Plan`, `Promociones / Descuentos`, `Hablar con un representante`), call `wa_menu_reply` while the menu is fresh.
+- Confirm that the verified channel serves the specific inquiry. The playbook windows are conservative times to attempt contact. Confirm the current hours for human assistance with the selected channel. Start with a concise greeting specifying the service type (`Fibra`, `Móvil`, or both).
+- Use `wa_menu_reply` on a fresh interactive menu if the options shown match the inquiry. For support or a retention inquiry the sales menu cannot handle, hand off to the owner for Mi Movistar or phone.
 - If `wa_menu_reply` returns expired or `ERR_UNSUPPORTED_OPERATION`, send the exact visible menu label or option number via `wa_send_text` using a new idempotency key and log the text fallback.
 - If the automated menu drops after inactivity, restart cleanly with `"Hola, necesito revisar los descuentos vigentes de mi plan de Fibra y Móvil con un asesor."`.
 - Keep all messages focused on **consultation only** until written terms are received and approved by the owner.
 
 ## Human Escalation Tactics
 
-- Avoid generic billing-inquiry branches that only reply with a PDF invoice link. Route toward plan review / retention queues using concise, polite phrases in Spanish:
+- If the selected channel offers a human handoff, ask for a plan review using concise Spanish phrases.
   - `"Quiero revisar la bonificación vigente de mi plan antes del próximo vencimiento y consultar opciones de retención."`
   - `"Necesito hablar con un representante de retención / fidelización para evaluar si puedo mantener mi servicio actual."`
   - `"El menú automático no resuelve mi consulta sobre descuentos vigentes; por favor derivar a un asesor humano."`
@@ -56,7 +56,7 @@ Covers recurring retention reviews for Movistar Fibra (home fiber) and Movistar 
 
 ## Written-Terms Checklist
 
-Before escalating an offer to the owner for explicit approval, confirm and log in `billcutter_case_upsert`:
+Capture the terms in writing and give the owner a sanitized summary to record with `billcutter_case_upsert` in a separate `ops` session.
 
 - [ ] Written management / claim number (`<CASE_NUMBER>`)
 - [ ] Exact **final tax-inclusive monthly total** (`final con impuestos incluidos`) per service (Fiber and/or Mobile lines)
@@ -73,6 +73,5 @@ Before escalating an offer to the owner for explicit approval, confirm and log i
 
 ## Fallback Channels
 
-- Official WhatsApp Business channel: `<OFFICIAL_VERIFIED_CHANNEL>` (confirm official verification checkmark before first contact).
-- Official retention phone line: `<OFFICIAL_RETENTION_LINE>` (if WhatsApp chat states retention offers can only be loaded by phone, capture `<CASE_NUMBER>`, log the handoff, and provide the owner a concise phone script with the competitor anchor).
-- Official Mi Movistar app / web chat: human-only fallback if WhatsApp routing is temporarily unavailable.
+- Use the verified WhatsApp sales channel for a plan-change quote when the visible options apply.
+- For existing-service support, hand off to the owner for Mi Movistar or the service-specific phone line. Include `<CASE_NUMBER>` if available and the competitor quote. [Movistar customer support channels](https://ayuda.movistar.com.ar/pregunta/cuales-son-los-canales-de-contacto-con-movistar.html)
