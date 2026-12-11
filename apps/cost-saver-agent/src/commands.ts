@@ -160,8 +160,10 @@ function handleRenewCommand(
   maxReplyLength?: number,
 ): string {
   const usage = 'Usage: /renew <provider> [--profile <id>]';
-  const [provider, profileId, extra] = providerArg.split(/(?:^|\s+)--profile(?:\s+|=|$)/);
-  if (!provider || profileId === '' || extra !== undefined || (profileId && /\s/.test(profileId))) {
+  const selection = /(?:^|\s+)--profile(?:\s+|=|$)/.exec(providerArg);
+  const provider = providerArg.slice(0, selection?.index);
+  const profileId = selection ? providerArg.slice(selection.index + selection[0].length).trim() : undefined;
+  if (!provider || /(?:^|\s)-/.test(provider) || profileId === '') {
     return usage;
   }
 
@@ -187,7 +189,7 @@ function handleRenewCommand(
   }
   if (matchingProfiles.length > 1) {
     return fitWhatsAppText([
-      `Multiple profiles match ${providerSlug}. Specify one with /renew ${providerSlug} --profile <id>.`,
+      `Multiple profiles match ${providerSlug}. Use /renew ${providerSlug} --profile <id>. More IDs are available in billcutter_profile_list.`,
       ...matchingProfiles.map((profile) => `- ${profile.planLabel}: ${profile.id}`),
     ].join('\n'), maxReplyLength);
   }
