@@ -169,7 +169,7 @@ describe('Billcutter Domain MCP server', () => {
   it('registers zero confirmation or cancellation tools and enforces /healthz, Host/Origin 403, and Bearer 401', async () => {
     const { server } = setupServer();
     const registeredNames = server.listRegisteredToolNames();
-    expect(registeredNames).toHaveLength(11);
+    expect(registeredNames).toHaveLength(13);
     for (const name of registeredNames) {
       expect(name.toLowerCase()).not.toContain('confirm');
       expect(name.toLowerCase()).not.toContain('cancel');
@@ -239,7 +239,7 @@ describe('Billcutter Domain MCP server', () => {
     const { server, sinks } = setupServer();
     const started = await server.start();
 
-    // read token sees ONLY the 6 read tools
+    // read token sees only read tools
     const readList = await postMcp(started.url, READ_TOKEN, {
       jsonrpc: '2.0',
       id: 1,
@@ -252,6 +252,7 @@ describe('Billcutter Domain MCP server', () => {
       'billcutter_case_list',
       'billcutter_opportunity_list',
       'billcutter_profile_list',
+      'billcutter_savings_report',
       'billcutter_savings_summary',
       'billcutter_verification_list',
       'schedule_status',
@@ -486,7 +487,83 @@ describe('Billcutter Domain MCP server', () => {
     expect(digest.json.result?.isError).not.toBe(true);
     const deliveredDigest = sinks.mcpPull?.getEvent('digest:2026-06-01');
     expect(deliveredDigest?.metadata?.verifiedMonthlySavingsMinor).toBeNull();
-    expect(deliveredDigest?.body).toContain('ARS 2500.00/mo (12-month run rate: ARS 30000.00)');
-    expect(deliveredDigest?.body).toContain('USD 15.00/mo (12-month run rate: USD 180.00)');
+    expect(deliveredDigest?.body).toContain('Realized savings: no billing evidence recorded.');
+    expect(deliveredDigest?.body).not.toContain('2500.00');
+    expect(deliveredDigest?.body).not.toContain('15.00');
+  });
+
+  it('scopes evidence writes, validates typed bills, and uses the same provider and date in reports and digests', async () => {
+    const { store, server, sinks } = setupServer();
+    const { url } = await server.start();
+    const call = async (token: string, name: string, args: Record<string, unknown>) => {
+      const result = await postMcp(url, token, {
+        jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+      });
+      expect(result.status).toBe(200);
+      return result.json.result;
+    };
+    const profileInput = {
+      providerSlug: 'evidence-isp', country: 'AR', category: 'isp', planLabel: 'Internet',
+      currency: 'ARS', baselineMonthlyMinor: 1000, currentMonthlyMinor: 500,
+    } as const;
+    const { profile } = store.upsertProfile(profileInput);
+    const { profile: other } = store.upsertProfile({ ...profileInput, providerSlug: 'other-isp' });
+    const caseInput = {
+      profileId: profile.id, providerSlug: profile.providerSlug, kind: 'fee_waiver',
+      channel: 'web_chat', status: 'closed', validUntil: '2026-07-01',
+    } as const;
+    const { savingsCase } = store.upsertCase(caseInput);
+    const { savingsCase: otherCase } = store.upsertCase({
+      ...caseInput, profileId: other.id, providerSlug: other.providerSlug,
+    });
+    const { savingsCase: mismatched } = store.upsertCase({ ...caseInput, providerSlug: other.providerSlug });
+    const reference = {
+      caseId: savingsCase.id, currency: 'ARS', cadence: 'monthly', complete: true,
+      observedInvoiceRef: 'invoice-may', comparisonInvoiceRef: 'comparison-may',
+      observedAmountMinor: 500, comparisonAmountMinor: 1000,
+      periodStart: '2026-05-01', periodEnd: '2026-05-31',
+    } as const;
+    const record = 'billcutter_savings_evidence_record';
+    expect((await call(READ_TOKEN, record, reference))?.content?.[0]?.text).toContain('ERR_POLICY_DENIED');
+    expect((await call(NOTIFY_TOKEN, record, reference))?.content?.[0]?.text).toContain('ERR_POLICY_DENIED');
+    expect((await call(PROPOSE_TOKEN, record, { ...reference, caseId: mismatched.id }))
+      ?.content?.[0]?.text).toContain('must have the same provider');
+    expect((await call(PROPOSE_TOKEN, record, { ...reference, currency: 'USD' }))
+      ?.content?.[0]?.text).toContain('must match the linked service profile currency');
+    expect((await call(PROPOSE_TOKEN, record, { ...reference, notes: `PAN ${LUHN_VALID_PAN}` }))
+      ?.content?.[0]?.text).toContain(ERR_SENSITIVE_DATA_FORBIDDEN);
+    expect((await call(PROPOSE_TOKEN, record, { ...reference, comparisonInvoiceRef: undefined }))
+      ?.isError).toBe(true);
+    expect(store.getSavingsReport().evidenceCount).toBe(0);
+
+    expect((await call(PROPOSE_TOKEN, record, reference))?.structuredContent)
+      .toMatchObject({ created: true, conflict: false, evidence: { caseId: savingsCase.id, providerSlug: 'evidence-isp' } });
+    expect((await call(PROPOSE_TOKEN, record, {
+      ...reference, periodStart: '2026-06-01', periodEnd: '2026-06-30',
+      observedInvoiceRef: 'invoice-jun', comparisonInvoiceRef: 'comparison-jun',
+    }))?.structuredContent).toMatchObject({ created: true, conflict: false });
+    expect((await call(PROPOSE_TOKEN, record, {
+      ...reference, caseId: otherCase.id, observedAmountMinor: 200, comparisonAmountMinor: 2000,
+    }))?.structuredContent).toMatchObject({ created: true, conflict: false });
+
+    expect((await call(READ_TOKEN, 'billcutter_savings_summary', { providerSlug: 'evidence-isp' }))
+      ?.isError).toBe(true);
+    expect((await call(PROPOSE_TOKEN, 'billcutter_verification_record', reference))?.isError).toBe(true);
+    const scope = { providerSlug: 'evidence-isp', asOfDate: '2026-07-01' };
+    expect((await call(READ_TOKEN, 'billcutter_savings_report', scope))?.structuredContent).toMatchObject({
+      version: 2, ...scope, evidenceCount: 2, conflictCount: 0, incompleteCount: 0,
+      byCurrency: [{
+        currency: 'ARS', realizedSavingsMinor: 1000,
+        projectedMonthlySavingsMinor: 500, projectedAnnualizedSavingsMinor: 6000,
+      }],
+    });
+    const digest = 'billcutter_digest_enqueue';
+    const early = await call(NOTIFY_TOKEN, digest, { ...scope, asOfDate: '2026-06-29' });
+    const active = await call(NOTIFY_TOKEN, digest, scope);
+    const expired = await call(NOTIFY_TOKEN, digest, { ...scope, asOfDate: '2026-07-02' });
+    expect(early?.structuredContent?.body).toContain('Realized savings: ARS 5.00\nActive savings projection: none.');
+    expect(active?.structuredContent?.body).toContain('Realized savings: ARS 10.00\nProjected monthly savings: ARS 5.00/mo\nProjected annualized savings: ARS 60.00/yr');
+    expect(expired?.structuredContent?.body).toContain('Realized savings: ARS 10.00\nActive savings projection: none.');
+    expect(sinks.mcpPull?.getEvent('digest:2026-07-01:evidence-isp')?.metadata?.verifiedMonthlySavingsMinor).toBe(0);
   });
 });

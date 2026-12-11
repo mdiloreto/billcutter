@@ -13,10 +13,39 @@
 
 El agente guarda el seguimiento en SQLite en tu equipo. Puedes usar tu cliente de IA compatible sin configurar una clave de API de un modelo. El programador local funciona sin consumir tokens. Tú apruebas los cambios de plan, las cancelaciones y otros compromisos. El agente rechaza patrones de datos sensibles. Evita incluir contraseñas, códigos de verificación y datos de tarjetas en tus registros.
 
-El resumen suma los ahorros registrados por caso. Dos casos pueden contar dos veces
-la misma factura y la proyección a 12 meses incluye ahorros de ofertas vencidas.
-Registra cada factura en un solo caso y revisa los períodos y los vencimientos
-antes de usar los totales para presupuestar.
+### Registra el ahorro con evidencia
+
+Usa `billcutter_savings_evidence_record` con un caso aceptado, en verificación,
+verificado o cerrado que esté vinculado a un servicio del mismo proveedor y en
+la moneda indicada. Envía `periodStart` y `periodEnd` en formato `YYYY-MM-DD`,
+con ambas fechas incluidas. Indica la frecuencia (`monthly`, `annual` o
+`one_time`), las referencias depuradas de las facturas observada y de
+comparación, sus importes enteros en unidades mínimas con impuestos incluidos,
+y si la evidencia cubre todo el período (`complete`). Puedes añadir notas
+depuradas. Un ciclo mensual completo abarca de 28 a 31 días y uno anual,
+365 o 366 días.
+
+Consulta `billcutter_savings_report` para ver el ahorro realizado y el proyectado
+por moneda. Puedes indicar un proveedor y una fecha de corte, que por defecto
+es la fecha local. Se incluyen los períodos que terminaron hasta ese día.
+El informe conserva el proveedor registrado y cuenta una sola vez la evidencia
+equivalente, incluso si se presenta en dos casos. Las evidencias incompletas
+o contradictorias se cuentan para revisión. El ahorro realizado suma las
+diferencias positivas de los períodos completos sin conflicto.
+
+La proyección mensual exige dos ciclos completos y consecutivos con el mismo
+ahorro para el mismo servicio, proveedor y moneda. Para un ciclo anual completo,
+usa la diferencia anual directamente. La proyección se mantiene hasta el
+vencimiento explícito que tenía el caso al registrar la evidencia, incluido
+ese día. Una evidencia recurrente más reciente, incompleta o en conflicto,
+bloquea la proyección. Los cargos únicos aportan únicamente al ahorro realizado.
+[Reglas del informe de ahorro](openspec/specs/billcutter-agent/spec.md#requirement-versioned-savings-evidence-and-reporting)
+
+El resumen bajo demanda y `/status` de WhatsApp muestran los importes del informe
+de evidencia. Las verificaciones históricas siguen disponibles en las
+herramientas originales. El resumen `billcutter_savings_summary` agrupa los
+ahorros por caso. Puede sumar dos veces la misma factura y su proyección a
+12 meses incluye ahorros de ofertas vencidas.
 
 ## Guías de atención en Latinoamérica
 

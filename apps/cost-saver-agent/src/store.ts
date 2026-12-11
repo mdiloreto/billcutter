@@ -249,6 +249,76 @@ export const SavingsSummarySchema = z.strictObject({
 });
 export type SavingsSummary = z.infer<typeof SavingsSummarySchema>;
 
+const EvidenceCurrencySchema = z.string().trim().min(3).max(8).toUpperCase();
+const EvidenceAmountSchema = z.int().nonnegative();
+const InvoiceRefSchema = z.string().trim().min(1).max(256);
+const savingsEvidenceFields = {
+  caseId: z.string().min(1).max(128),
+  currency: EvidenceCurrencySchema,
+  periodStart: IsoDateSchema,
+  periodEnd: IsoDateSchema,
+  cadence: z.enum(['monthly', 'annual', 'one_time']),
+  observedInvoiceRef: InvoiceRefSchema,
+  comparisonInvoiceRef: InvoiceRefSchema,
+  observedAmountMinor: EvidenceAmountSchema,
+  comparisonAmountMinor: EvidenceAmountSchema,
+  complete: z.boolean(),
+};
+
+export const SavingsEvidenceRecordInputSchema = z.strictObject({
+  ...savingsEvidenceFields,
+  notes: z.string().max(4000).optional(),
+}).refine((input) => input.periodStart <= input.periodEnd, {
+  path: ['periodEnd'],
+  error: 'Billing period must end on or after its start',
+});
+export type SavingsEvidenceRecordInput = z.infer<typeof SavingsEvidenceRecordInputSchema>;
+
+export const SavingsEvidenceRecordOutputSchema = z.strictObject({
+  evidence: z.strictObject({
+    ...savingsEvidenceFields,
+    id: z.string().min(1),
+    profileId: z.string().min(1),
+    providerSlug: z.string().min(1),
+    validUntil: IsoDateSchema.nullable(),
+    notes: UntrustedTextSchema,
+    recordedAt: z.string().min(1),
+  }),
+  created: z.boolean(),
+  conflict: z.boolean(),
+});
+export type SavingsEvidenceRecord = z.infer<typeof SavingsEvidenceRecordOutputSchema>;
+
+export const SavingsReportInputSchema = z.strictObject({
+  providerSlug: z.string().min(1).max(128).optional(),
+  asOfDate: IsoDateSchema.optional(),
+});
+export type SavingsReportInput = z.infer<typeof SavingsReportInputSchema>;
+
+const evidenceCountFields = {
+  evidenceCount: z.int().nonnegative(),
+  conflictCount: z.int().nonnegative(),
+  incompleteCount: z.int().nonnegative(),
+};
+
+const CurrencySavingsReportSchema = z.strictObject({
+  currency: EvidenceCurrencySchema,
+  ...evidenceCountFields,
+  realizedSavingsMinor: EvidenceAmountSchema,
+  projectedMonthlySavingsMinor: EvidenceAmountSchema,
+  projectedAnnualizedSavingsMinor: EvidenceAmountSchema,
+});
+type CurrencySavingsReport = z.infer<typeof CurrencySavingsReportSchema>;
+
+export const SavingsReportSchema = z.strictObject({
+  version: z.literal(2),
+  providerSlug: z.string().min(1).nullable(),
+  asOfDate: IsoDateSchema,
+  ...evidenceCountFields,
+  byCurrency: z.array(CurrencySavingsReportSchema),
+});
+export type SavingsReport = z.infer<typeof SavingsReportSchema>;
+
 // ============================================================================
 // Write Input Contracts
 // ============================================================================
@@ -454,6 +524,11 @@ export function computeNextBillingCheckDate(
 // SQLite Schema Migrations (Idempotent)
 // ============================================================================
 
+const SAVINGS_EVIDENCE_ATTESTATION_COLUMNS = `
+  profile_id, currency, period_start, period_end, observed_invoice_ref,
+  comparison_invoice_ref, observed_amount_minor, comparison_amount_minor, cadence, complete
+`;
+
 const BILLCUTTER_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS service_profiles (
   id TEXT PRIMARY KEY,
@@ -550,6 +625,28 @@ CREATE TABLE IF NOT EXISTS savings_events (
 
 CREATE INDEX IF NOT EXISTS idx_savings_events_case
   ON savings_events (case_id);
+
+CREATE TABLE IF NOT EXISTS savings_evidence (
+  id TEXT PRIMARY KEY,
+  case_id TEXT NOT NULL REFERENCES cases(id),
+  profile_id TEXT NOT NULL REFERENCES service_profiles(id),
+  provider_slug TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL CHECK (period_end >= period_start),
+  cadence TEXT NOT NULL CHECK (cadence IN ('monthly','annual','one_time')),
+  observed_invoice_ref TEXT NOT NULL,
+  comparison_invoice_ref TEXT NOT NULL,
+  observed_amount_minor INTEGER NOT NULL CHECK (observed_amount_minor >= 0),
+  comparison_amount_minor INTEGER NOT NULL CHECK (comparison_amount_minor >= 0),
+  complete INTEGER NOT NULL CHECK (complete IN (0,1)),
+  valid_until TEXT,
+  notes_untrusted TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  UNIQUE (${SAVINGS_EVIDENCE_ATTESTATION_COLUMNS})
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_savings_evidence_period_end ON savings_evidence (period_end);
 `;
 
 export function migrateBillcutterSchema(db: DatabaseSync): void {
@@ -699,6 +796,57 @@ function mapSavingsEventRow(raw: Record<string, unknown>): SavingsEvent {
   };
 }
 
+function mapSavingsEvidence(raw: Record<string, unknown>): SavingsEvidenceRecord['evidence'] {
+  return SavingsEvidenceRecordOutputSchema.shape.evidence.parse({
+    id: raw.id,
+    caseId: raw.case_id,
+    profileId: raw.profile_id,
+    providerSlug: raw.provider_slug,
+    currency: raw.currency,
+    periodStart: raw.period_start,
+    periodEnd: raw.period_end,
+    cadence: raw.cadence,
+    observedInvoiceRef: raw.observed_invoice_ref,
+    comparisonInvoiceRef: raw.comparison_invoice_ref,
+    observedAmountMinor: raw.observed_amount_minor,
+    comparisonAmountMinor: raw.comparison_amount_minor,
+    complete: raw.complete === 1,
+    validUntil: raw.valid_until,
+    notes: wrapUntrustedText(asString(raw.notes_untrusted, 'notes_untrusted')),
+    recordedAt: raw.recorded_at,
+  });
+}
+
+type ReportEvidence = SavingsEvidenceRecord['evidence'] & { readonly conflict: boolean };
+
+const EVIDENCE_CASE_STATUSES = new Set<CaseStatus>([
+  'accepted_by_user', 'verifying_bill', 'verified', 'closed',
+]);
+
+function observedSavings(evidence: ReportEvidence): number {
+  return evidence.comparisonAmountMinor - evidence.observedAmountMinor;
+}
+
+function canProjectSavings(
+  latest: ReportEvidence,
+  earlier: readonly ReportEvidence[],
+  asOfDate: string,
+): boolean {
+  if (
+    latest.conflict || !latest.complete || latest.validUntil === null ||
+    latest.validUntil < asOfDate || observedSavings(latest) < 0 ||
+    earlier[0]?.periodEnd === latest.periodEnd
+  ) {
+    return false;
+  }
+  return latest.cadence === 'annual' || earlier.some((prior) =>
+    prior.cadence === 'monthly' && prior.complete && !prior.conflict &&
+    prior.currency === latest.currency && prior.providerSlug === latest.providerSlug &&
+    observedSavings(prior) === observedSavings(latest) &&
+    diffIsoDatesDays(prior.periodEnd, latest.periodStart) === 1,
+  );
+}
+
 // ============================================================================
 // Billcutter Domain Store Interface & Implementation
 // ============================================================================
@@ -743,6 +891,8 @@ export interface BillcutterStore {
   // Savings events & summaries
   listSavingsEvents(limit?: number): SavingsEvent[];
   getSavingsSummary(): SavingsSummary;
+  recordSavingsEvidence(input: SavingsEvidenceRecordInput): SavingsEvidenceRecord;
+  getSavingsReport(input?: SavingsReportInput): SavingsReport;
 }
 
 function makeOpaqueId(prefix: string): string {
@@ -857,6 +1007,38 @@ export function createBillcutterStore(
   );
   const stmtListSavingsEvents = db.prepare(
     `SELECT * FROM savings_events ORDER BY recorded_at DESC, id DESC LIMIT ?`,
+  );
+
+  const stmtInsertEvidence = db.prepare(
+    `INSERT INTO savings_evidence
+       (${SAVINGS_EVIDENCE_ATTESTATION_COLUMNS}, id, case_id, provider_slug, valid_until,
+        notes_untrusted, recorded_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (${SAVINGS_EVIDENCE_ATTESTATION_COLUMNS}) DO NOTHING`,
+  );
+  const competingEvidence = `
+    other.id <> evidence.id
+    AND other.profile_id = evidence.profile_id
+    AND other.currency = evidence.currency
+    AND (
+      other.observed_invoice_ref = evidence.observed_invoice_ref
+      OR (other.period_start <= evidence.period_end AND other.period_end >= evidence.period_start)
+    )
+  `;
+  const stmtFindEvidence = db.prepare(
+    `SELECT evidence.*,
+            EXISTS (SELECT 1 FROM savings_evidence AS other WHERE ${competingEvidence}) AS conflict
+     FROM savings_evidence AS evidence
+     WHERE (${SAVINGS_EVIDENCE_ATTESTATION_COLUMNS}) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const stmtListReportEvidence = db.prepare(
+    `SELECT evidence.*, EXISTS (
+       SELECT 1 FROM savings_evidence AS other
+       WHERE ${competingEvidence} AND other.period_end <= ?
+     ) AS conflict
+     FROM savings_evidence AS evidence
+     WHERE evidence.period_end <= ?
+     ORDER BY evidence.period_end DESC, evidence.period_start DESC, evidence.id`,
   );
 
   const getProfileById = (id: string): ServiceProfile | null => {
@@ -1643,6 +1825,114 @@ export function createBillcutterStore(
       const clamped = Math.max(1, Math.min(500, Math.trunc(limit)));
       const rows = stmtListSavingsEvents.all(clamped) as Record<string, unknown>[];
       return rows.map(mapSavingsEventRow);
+    },
+
+    recordSavingsEvidence(input): SavingsEvidenceRecord {
+      assertNoSensitiveData(input, 'savings_evidence');
+      const attestation = SavingsEvidenceRecordInputSchema.parse(input);
+      const periodDays = diffIsoDatesDays(attestation.periodStart, attestation.periodEnd) + 1;
+      if (attestation.complete && attestation.cadence === 'monthly' && (periodDays < 28 || periodDays > 31)) {
+        throw new AgentSdkError('ERR_VALIDATION', 'Complete monthly evidence must cover 28 to 31 days');
+      }
+      if (attestation.complete && attestation.cadence === 'annual' && (periodDays < 365 || periodDays > 366)) {
+        throw new AgentSdkError('ERR_VALIDATION', 'Complete annual evidence must cover 365 or 366 days');
+      }
+      return agentStore.inTransaction(() => {
+        const savingsCase = getCaseById(attestation.caseId);
+        if (!savingsCase?.profileId || !EVIDENCE_CASE_STATUSES.has(savingsCase.status)) {
+          throw new AgentSdkError('ERR_VALIDATION', 'Savings evidence requires a linked accepted, verifying, verified, or closed case');
+        }
+        const profile = getProfileById(savingsCase.profileId);
+        if (profile?.providerSlug !== savingsCase.providerSlug) {
+          throw new AgentSdkError('ERR_VALIDATION', 'Case and linked service profile must have the same provider');
+        }
+        if (profile.currency !== attestation.currency) {
+          throw new AgentSdkError('ERR_VALIDATION', 'Evidence currency must match the linked service profile currency');
+        }
+
+        const evidenceKey = [
+          profile.id, profile.currency, attestation.periodStart, attestation.periodEnd,
+          attestation.observedInvoiceRef, attestation.comparisonInvoiceRef,
+          attestation.observedAmountMinor, attestation.comparisonAmountMinor,
+          attestation.cadence, Number(attestation.complete),
+        ];
+        const { changes } = stmtInsertEvidence.run(
+          ...evidenceKey, makeOpaqueId('evd'), savingsCase.id, profile.providerSlug,
+          savingsCase.validUntil, attestation.notes ?? '', new Date(nowMs()).toISOString(),
+        );
+        const row = stmtFindEvidence.get(...evidenceKey);
+        if (row === undefined) {
+          throw new AgentSdkError('ERR_INTERNAL', 'Could not load persisted savings evidence');
+        }
+        return { evidence: mapSavingsEvidence(row), created: changes === 1, conflict: row.conflict === 1 };
+      });
+    },
+
+    getSavingsReport(input = {}): SavingsReport {
+      const filter = SavingsReportInputSchema.parse(input);
+      const asOfDate = filter.asOfDate ?? formatLocalIsoDate(nowMs(), timezone);
+      const providerSlug = filter.providerSlug === undefined
+        ? null
+        : normalizeProviderSlug(filter.providerSlug);
+      const byCurrency = new Map<string, CurrencySavingsReport>();
+      const regularByProfile = new Map<string, ReportEvidence[]>();
+
+      for (const row of stmtListReportEvidence.all(asOfDate, asOfDate)) {
+        const evidence = { ...mapSavingsEvidence(row), conflict: row.conflict === 1 };
+        if (evidence.cadence !== 'one_time') {
+          const regular = regularByProfile.get(evidence.profileId);
+          if (regular === undefined) {
+            regularByProfile.set(evidence.profileId, [evidence]);
+          } else {
+            regular.push(evidence);
+          }
+        }
+        if (providerSlug !== null && evidence.providerSlug !== providerSlug) {
+          continue;
+        }
+        let totals = byCurrency.get(evidence.currency);
+        if (totals === undefined) {
+          totals = {
+            currency: evidence.currency, evidenceCount: 0, conflictCount: 0, incompleteCount: 0,
+            realizedSavingsMinor: 0, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0,
+          };
+          byCurrency.set(evidence.currency, totals);
+        }
+        totals.evidenceCount += 1;
+        totals.conflictCount += Number(evidence.conflict);
+        totals.incompleteCount += Number(!evidence.complete);
+        if (evidence.complete && !evidence.conflict) {
+          totals.realizedSavingsMinor += Math.max(0, observedSavings(evidence));
+        }
+      }
+
+      for (const [latest, ...earlier] of regularByProfile.values()) {
+        if (latest === undefined || (providerSlug !== null && latest.providerSlug !== providerSlug)) {
+          continue;
+        }
+        const totals = byCurrency.get(latest.currency);
+        if (totals === undefined || !canProjectSavings(latest, earlier, asOfDate)) {
+          continue;
+        }
+        const amount = observedSavings(latest);
+        if (latest.cadence === 'monthly') {
+          totals.projectedMonthlySavingsMinor += amount;
+          totals.projectedAnnualizedSavingsMinor += amount * 12;
+        } else {
+          totals.projectedAnnualizedSavingsMinor += amount;
+        }
+      }
+
+      const currencies = [...byCurrency.values()].sort((a, b) => a.currency.localeCompare(b.currency));
+      return SavingsReportSchema.parse({
+        version: 2,
+        providerSlug,
+        asOfDate,
+        evidenceCount: currencies.reduce((total, value) => total + value.evidenceCount, 0),
+        conflictCount: currencies.reduce((total, value) => total + value.conflictCount, 0),
+        incompleteCount: currencies.reduce((total, value) => total + value.incompleteCount, 0),
+        byCurrency: currencies,
+      });
     },
 
     getSavingsSummary(): SavingsSummary {

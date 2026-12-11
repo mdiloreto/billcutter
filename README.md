@@ -35,10 +35,9 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Compare the next invoice with the promised tax-inclusive amount and written terms. Recording an overcharge opens a linked `planned` `billing_claim`. For a terms mismatch without an overcharge, the verification stays pending for review in `ops`.
 4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** The local SQLite scheduler reads the profile's `discountExpiresOn` and sends idempotent renewal alerts using the configured lead time (15 days by default). It also sends overdue next-bill verification alerts and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
 
-The savings summary adds recorded savings by case. Separate cases can count the same
-invoice twice, and the 12-month projection includes savings from expired offers.
-Record each invoice in one case and check billing periods and expiry dates when
-using the totals for a budget.
+The savings evidence report totals documented billing periods once per service.
+It shows realized savings and active projections by currency in the on-demand
+digest and WhatsApp `/status`. [Recording and reporting savings evidence](#savings-evidence)
 
 ---
 
@@ -139,11 +138,13 @@ Message bodies may contain inert HTML and private data. Keep any saved output in
 | `read` | `billcutter_case_list` | List open and historical `negotiation`, `fee_waiver`, `billing_claim`, and `product_cancellation` cases with channel transition history and `ticket_ref`. |
 | `read` | `billcutter_verification_list` | List pending, due, overdue, or completed post-negotiation next-bill verification tasks. |
 | `read` | `billcutter_savings_summary` | Return verified monthly savings, 12-month run rates, and estimated open savings by currency. |
+| `read` | `billcutter_savings_report` | Return version 2 realized and projected savings by currency from documented billing periods. |
 | `read` | `schedule_status` | Inspect deterministic IANA-timezone schedule health, next fire times, and last delivery outcomes. |
 | `propose` | `billcutter_profile_upsert` | Create or update normalized zero-credential recurring service profiles (`ERR_SENSITIVE_DATA_FORBIDDEN` enforced). |
 | `propose` | `billcutter_opportunity_upsert` | Upsert deduplicated promotions, fee increases, and competitor anchors by source tier (`public_web`, `builtin_connector`, `browser_supervised`, `mail_readonly`, `manual`). |
 | `propose` | `billcutter_case_upsert` | Create or update savings cases and preserve channel history. Recording `accepted_by_user` creates a next-bill verification task if one does not exist. Renewal reminders read the profile's `discountExpiresOn`. |
 | `propose` | `billcutter_verification_record` | Record the observed tax-inclusive charge in the profile currency. The result is `verified` or `discrepancy_opened`, with a linked `planned` `billing_claim` on overcharge. |
+| `propose` | `billcutter_savings_evidence_record` | Record a billing period, sanitized invoice references, and the tax-inclusive amounts for the same tracked service and currency. |
 | `notify` | `billcutter_digest_enqueue` | Enqueue an idempotent renewal reminder, verification alert, or benefit digest to the configured Notification Sink. |
 
 When accepting a case, optionally supply `comparisonAmountMinor` and
@@ -157,12 +158,50 @@ existing result. A different amount for that verification returns `ERR_VALIDATIO
 Use `byCurrency` to compare amounts in the same currency. The summary returns zero for
 top-level amounts when the breakdown is empty and numeric totals for a single currency.
 With multiple currencies, all three top-level amounts and the digest's top-level
-`verifiedMonthlySavingsMinor` are `null`. Annualized fields project the verified monthly
-rate over 12 months, including when a discount is scheduled to expire sooner.
+`verifiedMonthlySavingsMinor` are `null`. The original summary groups savings by
+case, so the same invoice can count twice. Its annualized fields project the
+verified monthly rate over 12 months, including savings from expired offers.
 A profile with bill verifications keeps its currency. Existing verification rows
 use the currency of their linked profile. The summary reports historical amounts
 that lack a matching comparison and verified charge under `legacyByCurrency`,
 outside the verified totals.
+
+### Savings evidence
+
+Record explicit evidence with `billcutter_savings_evidence_record`. Supply the
+`caseId` of a tracked `accepted_by_user`, `verifying_bill`, `verified`, or
+`closed` case, its profile's `currency`, and inclusive `periodStart` and
+`periodEnd` calendar dates in `YYYY-MM-DD` format. The case and profile must
+have the same provider. Choose `monthly`, `annual`, or `one_time` for
+`cadence`. Supply sanitized `observedInvoiceRef` and `comparisonInvoiceRef`,
+tax-inclusive integer `observedAmountMinor` and `comparisonAmountMinor` for
+the full cycle or documented portion, and a `complete` flag. You may add
+sanitized `notes`. A complete monthly cycle covers 28 to 31 days and a complete
+annual cycle covers 365 or 366 days. For example, the annual amounts 12,000 and
+7,200 minor units represent a difference of 4,800 for the year.
+
+`billcutter_savings_report` uses `asOfDate` (the local date by default) and an
+optional `providerSlug`. It considers billing periods ending on or before
+that date and preserves the recorded provider if the profile is renamed.
+Equivalent evidence counts once across cases. Distinct attestations for the
+same profile and currency conflict when their periods share any date or they
+reuse the observed invoice reference. The report counts both conflicting and
+incomplete entries for review. Each complete, conflict-free period adds the
+positive comparison-minus-observed difference to realized savings.
+
+An active projection needs the latest regular evidence and an explicit case
+expiry snapshotted at recording. The expiry day is included. Monthly projections
+require two consecutive complete, conflict-free cycles for the same service,
+provider and currency, with the same nonnegative savings. The annualized amount
+uses that monthly savings times 12. One complete annual cycle can project its
+yearly difference directly. Newer incomplete or conflicting regular evidence
+blocks a projection. One-time evidence contributes only to realized savings.
+[Savings evidence rules](openspec/specs/billcutter-agent/spec.md#requirement-versioned-savings-evidence-and-reporting)
+
+Existing verification and case records remain available through the original
+tools. They contribute to version 2 only after explicit billing evidence is
+recorded. The on-demand digest retains the original `verifiedMonthlySavingsMinor`
+delivery metadata for compatibility. Its text uses version 2.
 
 ---
 
