@@ -40,6 +40,10 @@ jobs:
       - name: Build workspaces
         run: npm run build
 
+      - name: Verify the linked CLI entry point
+        shell: bash
+        run: npm exec --offline --workspace @billcutter/cost-saver-agent -- billcutter-cli --help | grep -F 'billcutter-cli digest'
+
       - name: Typecheck workspaces
         run: npm run typecheck
 
@@ -48,3 +52,44 @@ jobs:
 
       - name: Run test suite
         run: npm test
+
+  native-schedule:
+    name: Native schedule (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    defaults:
+      run:
+        working-directory: native schedule qa
+    steps:
+      - name: Checkout isolated schedule fixture
+        uses: actions/checkout@v4
+        with:
+          path: native schedule qa
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: native schedule qa/package-lock.json
+
+      - name: Install dependencies (lifecycle scripts disabled)
+        run: npm ci --ignore-scripts
+
+      - name: Build workspaces
+        run: npm run build
+
+      - name: Run the Windows digest via Task Scheduler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/smoke-windows-schedule.ps1
+
+      - name: Run the macOS digest via launchd
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash scripts/smoke-macos-schedule.sh

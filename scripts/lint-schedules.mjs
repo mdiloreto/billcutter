@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { TextDecoder } from 'node:util';
 import { PII_RULES, scanText } from './check-pii.mjs';
 
 function walkFiles(dir, rootDir, acc = []) {
@@ -25,8 +26,16 @@ function walkFiles(dir, rootDir, acc = []) {
 
 export function validateXmlWellFormed(content) {
   const errors = [];
+  if (content.includes('\0')) {
+    return ['XML template contains NUL bytes. Save the file as UTF-8.'];
+  }
   if (!/^\s*<\?xml\s+version="1\.0"/.test(content)) {
     errors.push('Missing XML declaration <?xml version="1.0" ...?>');
+  }
+
+  const declaredEncoding = /^\s*<\?xml[^?]*?\bencoding\s*=\s*(['"])([^'"]+)\1/i.exec(content)?.[2];
+  if (declaredEncoding && declaredEncoding.toLowerCase() !== 'utf-8') {
+    errors.push(`XML templates are stored as UTF-8 but declare ${declaredEncoding}`);
   }
 
   // Strip comments, XML declarations, and DOCTYPE declarations while checking for unclosed comments
@@ -216,8 +225,17 @@ export function lintSchedules(repoRoot) {
 
   const errors = [];
   for (const relPath of files) {
-    const content = readFileSync(join(repoRoot, relPath), 'utf8');
     const ext = extname(relPath).toLowerCase();
+    const bytes = readFileSync(join(repoRoot, relPath));
+    let content;
+    try {
+      content = ext === '.xml' || ext === '.plist'
+        ? new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        : bytes.toString('utf8');
+    } catch {
+      errors.push(`${relPath}: XML template bytes are not valid UTF-8`);
+      continue;
+    }
 
     if (ext === '.json') {
       validateJsonTemplate(relPath, content, errors);
