@@ -28,7 +28,11 @@ import {
   OpportunitySchema,
   OpportunityStatusSchema,
   SavingsCaseSchema,
+  SavingsEvidenceRecordInputSchema,
+  SavingsEvidenceRecordOutputSchema,
   SavingsEventSchema,
+  SavingsReportInputSchema,
+  SavingsReportSchema,
   SavingsSummarySchema,
   ServiceCategorySchema,
   ServiceProfileSchema,
@@ -214,9 +218,7 @@ export interface BillcutterDomainToolsOptions {
 }
 
 /**
- * Registers the 10 Billcutter domain MCP tools (5 `read`, 4 `propose`, 1 `notify`).
- * `schedule_status` (`read` scope) is auto-registered by `createDomainMcpServer`
- * when `store` / `scheduler` is passed, yielding 6 `read` tools and 11 total tools.
+ * Registers Billcutter domain tools. The SDK registers the read-only `schedule_status` tool.
  *
  * Registers ZERO confirmation or irreversible-cancellation tools (Invariant I1/I4).
  */
@@ -324,6 +326,18 @@ export function createBillcutterDomainTools(
     outputSchema: SavingsSummarySchema,
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     handler: () => store.getSavingsSummary(),
+  });
+
+  const savingsReportTool = defineDomainTool({
+    name: 'billcutter_savings_report',
+    title: 'Savings Evidence Report',
+    description:
+      'Report version 2 realized and projected savings by currency from explicit bill evidence, optionally scoped by provider and billing period end date.',
+    requiredScope: 'read',
+    inputSchema: SavingsReportInputSchema,
+    outputSchema: SavingsReportSchema,
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    handler: (input) => store.getSavingsReport(input),
   });
 
   const profileUpsertTool = defineDomainTool({
@@ -471,6 +485,18 @@ export function createBillcutterDomainTools(
     },
   });
 
+  const savingsEvidenceRecordTool = defineDomainTool({
+    name: 'billcutter_savings_evidence_record',
+    title: 'Record Savings Evidence',
+    description:
+      'Record sanitized invoice references and amounts for an inclusive billing period on a linked case. Amounts use the whole cycle and the profile currency. Conflicting evidence is retained for review.',
+    requiredScope: 'propose',
+    inputSchema: SavingsEvidenceRecordInputSchema,
+    outputSchema: SavingsEvidenceRecordOutputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    handler: (input) => store.recordSavingsEvidence(input),
+  });
+
   const digestEnqueueTool = defineDomainTool({
     name: 'billcutter_digest_enqueue',
     title: 'Enqueue Billcutter Digest',
@@ -520,10 +546,12 @@ export function createBillcutterDomainTools(
     caseListTool,
     verificationListTool,
     savingsSummaryTool,
+    savingsReportTool,
     profileUpsertTool,
     opportunityUpsertTool,
     caseUpsertTool,
     verificationRecordTool,
+    savingsEvidenceRecordTool,
     digestEnqueueTool,
   ]);
 }
