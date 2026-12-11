@@ -43,7 +43,7 @@ Covers package and card maintenance fees. ICBC Hola publishes WhatsApp access to
 - Once connected or prompted for the inquiry reason, state clearly in Spanish:
   - `"Hola, quiero consultar por la bonificación 100% del mantenimiento de mi paquete/tarjetas o conocer las alternativas de plan más económico, por escrito."`
 - Disable automated persistence immediately the moment a named human advisor joins, alert the owner, and switch to interactive turns.
-- **Clean phone-retention redirect detection**: If the human advisor confirms that WhatsApp chat cannot process fee waivers or retention discounts and directs the customer to the dedicated retention phone channel, do **not** loop or argue fruitlessly. Request a written `<CASE_NUMBER>`, confirm current tax-inclusive fee and active conditions in writing, close politely, and hand off a concise phone script to the owner.
+- **Clean phone-retention redirect detection**: If the human advisor confirms that WhatsApp chat cannot process fee waivers or retention discounts and directs the customer to phone support, do **not** loop or argue fruitlessly. Request a written `<CASE_NUMBER>`, confirm current tax-inclusive fee and active conditions in writing, close politely, and hand off a concise phone script to the owner.
 
 ## Negotiation Anchors
 

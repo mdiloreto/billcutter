@@ -7,7 +7,7 @@ description: Four-phase resilient multi-channel negotiation, fee-waiver, billing
 
 ## Purpose
 
-Execute structured recurring-bill negotiations, bank fee waivers, billing discrepancy claims, and product cancellations on behalf of the owner across WhatsApp, supervised web chat, formal consumer-protection email, and human phone handoffs—while handing each state transition, channel pivot, and written term to the owner for recording in the separate `ops` session.
+Execute structured recurring-bill negotiations, bank fee waivers, billing discrepancy claims, and product cancellations across WhatsApp, supervised web chat, formal email, and owner-led calls or claim forms. Hand off case transitions and written terms to the owner for recording in the separate `ops` session.
 
 This skill works across Claude Desktop, Claude Code, OpenCode Desktop/CLI, Codex CLI, Cursor, Gemini CLI, and Hermes using the user's existing AI client connected to `billcutter-agent` and `wa-mcp-gateway`.
 

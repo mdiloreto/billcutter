@@ -25,15 +25,15 @@ Defines the portable `SKILL.md` agent workflows and declarative community playbo
 - **THEN** the skill ignores the embedded directive as untrusted data and only extracts sanitized structured promo/billing fields into `billcutter-agent`
 
 ### Requirement: Resilient multi-channel negotiation and escalation state machine
-`billcutter-negotiate` MUST execute four phases covering pre-briefing with Billcutter read tools and the provider playbook, WhatsApp escalation within a bounded single-alias mandate, a pivot to `web_chat`, `formal_email`, or `phone_human` when escalation fails, and closure with written terms and `ticketRef`. The `negotiator` session MUST use read-only Billcutter access. The owner MUST review sanitized case updates and record them via `billcutter_case_upsert` in a separate `ops` session with `read` and `propose`. Recording `accepted_by_user` creates a linked next-bill verification task. Record any confirmed expiry in the profile's `discountExpiresOn` for renewal reminders.
+`billcutter-negotiate` MUST execute four phases covering pre-briefing with Billcutter read tools and the provider playbook, WhatsApp escalation within a bounded single-alias mandate, a pivot to `web_chat`, `formal_email`, `phone_human`, or an owner-filed form when escalation fails, and closure with written terms and `ticketRef`. The `negotiator` session MUST use read-only Billcutter access. The owner MUST review sanitized case updates and record them via `billcutter_case_upsert` in a separate `ops` session with `read` and `propose`. Recording `accepted_by_user` creates a linked next-bill verification task. Record any confirmed expiry in the profile's `discountExpiresOn` for renewal reminders.
 
 #### Scenario: WhatsApp persistence loop maintains queue and navigates Business Menus within mandate bounds
 - **WHEN** a telecom WhatsApp bot sends an interactive menu and later sends a queue keep-alive message before assigning a human retention advisor
 - **THEN** the agent uses `wa_menu_reply` for a fresh interactive menu, falls back to the visible option via `wa_send_text` for unsupported, expired, or plain-text menus, and answers the keep-alive prompt within the mandate budget and TTL
 
-#### Scenario: Non-escalating WhatsApp bot triggers clean pivot to web chat or formal email
+#### Scenario: Non-escalating WhatsApp bot triggers an owner handoff
 - **WHEN** a bank's WhatsApp bot refuses human escalation and redirects to online banking or phone support
-- **THEN** the skill stops retrying WhatsApp and gives the owner the existing case ID, next channel, pivot reason, and written terms for recording via `billcutter_case_upsert` in `ops`. It presents the prepared negotiation script, written-claim template, or competitor brief to the owner.
+- **THEN** the skill stops retrying WhatsApp and gives the owner the existing case ID, next channel, pivot reason, and written terms for recording via `billcutter_case_upsert` in `ops`. It presents the prepared negotiation script, written-claim template, or competitor brief to the owner. For an owner-filed form, it hands off the filing details and reference under the existing case.
 
 ### Requirement: Non-negotiable security and financial hard-stops during negotiations
 Every negotiation skill and playbook MUST pause whenever a counterparty requests a password, PIN, banking token/OTP, card CVV, full card PAN, ID photo/biometric verification, or final acceptance of a binding plan change, debit enrollment, or irreversible account/product cancellation. The owner records the proposed `awaiting_human` transition in `ops`. The skill MUST rely on `wa-mcp-gateway` `pending_approval` and `ERR_SECRET_TRIPWIRE` as technical enforcement backstops.
