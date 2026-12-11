@@ -255,6 +255,23 @@ describe('scripts/lint-schedules.mjs', () => {
     expect(res.stdout).toContain('Schedule template lint passed');
   });
 
+  it('rejects XML declarations that do not match the UTF-8 template bytes', () => {
+    const dir = createTempDir('billcutter-sched-encoding-');
+    const schedules = join(dir, 'templates', 'schedules');
+    mkdirSync(schedules, { recursive: true });
+    const task = readFileSync(
+      join(REPO_ROOT, 'templates', 'schedules', 'windows-task-scheduler', 'billcutter-digest.xml'),
+      'utf8',
+    );
+    writeFileSync(join(schedules, 'wrong-declaration.xml'), task.replace('UTF-8', 'UTF-16'), 'utf8');
+    writeFileSync(join(schedules, 'wrong-bytes.xml'), task, 'utf16le');
+
+    const res = runNodeScript(LINT_SCHEDULES_SCRIPT, dir);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('wrong-declaration.xml: XML templates are stored as UTF-8 but declare UTF-16');
+    expect(res.stderr).toContain('wrong-bytes.xml: XML template contains NUL bytes');
+  });
+
   it('fails on invalid JSON, malformed XML, missing systemd sections, and personal paths', () => {
     const dir = createTempDir('billcutter-sched-bad-');
     mkdirSync(join(dir, 'templates', 'schedules', 'linux-systemd'), { recursive: true });
