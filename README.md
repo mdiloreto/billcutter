@@ -30,7 +30,7 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 
 `billcutter` closes the full accountability loop across recurring bills and promotions:
 
-1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 scoped read-only `gwscli`, Outlook CLI, or IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
+1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 local Gmail or Outlook CLI, or scoped read-only IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
 2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Navigate WhatsApp Business Menus, answer queue keep-alives within a bounded mandate, and pivot to `web_chat`, `formal_email`, or `phone_human` if the bot cannot escalate. Capture the written terms and `<CASE_NUMBER>` and hand sanitized case updates to the owner for recording in a separate `ops` session.
 3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Compare the next invoice with the promised tax-inclusive amount and written terms. Recording an overcharge opens a linked `planned` `billing_claim`. For a terms mismatch without an overcharge, the verification stays pending for review in `ops`.
 4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** The local SQLite scheduler reads the profile's `discountExpiresOn` and sends idempotent renewal alerts using the configured lead time (15 days by default). It also sends overdue next-bill verification alerts and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
@@ -115,6 +115,41 @@ Verify liveness on loopback from another terminal:
 ```bash
 curl -fsS http://127.0.0.1:8796/healthz
 ```
+
+### Read a dedicated Gmail billing label locally
+
+On Linux, create a user label such as `Billing Receipts` in Gmail and apply it to the messages you want to read. Billcutter uses an installed Google Workspace CLI and a dedicated configuration directory outside your regular `~/.config` or `$XDG_CONFIG_HOME`. The command has been tested against the output format of `gwscli` 1.0.6. [Google Workspace CLI setup guide](https://developers.google.com/workspace/guides/workspace-cli)
+
+Set up the separate profile interactively. Use the absolute path of your installed `gwscli`. For an empty profile, enable `gmail.googleapis.com` and `gmailmcp.googleapis.com` in your Google Cloud project and download an OAuth Desktop app client with **Use this client for an AI-powered agent** selected. Register it in the dedicated directory, then approve only the read scopes requested by the four Gmail commands. [Google Workspace CLI manual setup](https://developers.google.com/workspace/guides/workspace-cli#manual-setup)
+
+```bash
+export BILLCUTTER_GWSCLI_BIN=/absolute/path/to/gwscli
+export BILLCUTTER_GWSCLI_CONFIG_HOME="$HOME/.local/state/billcutter/gwscli-config"
+install -d -m 700 "$BILLCUTTER_GWSCLI_CONFIG_HOME"
+
+XDG_CONFIG_HOME="$BILLCUTTER_GWSCLI_CONFIG_HOME" \
+  "$BILLCUTTER_GWSCLI_BIN" auth setup --oauth_client_file=/path/to/downloaded-desktop-client.json
+
+XDG_CONFIG_HOME="$BILLCUTTER_GWSCLI_CONFIG_HOME" \
+  "$BILLCUTTER_GWSCLI_BIN" auth login \
+    "gmail list_labels" "gmail search_threads" "gmail get_thread" "gmail get_message"
+
+XDG_CONFIG_HOME="$BILLCUTTER_GWSCLI_CONFIG_HOME" \
+  "$BILLCUTTER_GWSCLI_BIN" auth status
+```
+
+The profile must report `gmail.labels.readonly` and `gmail.messages.readonly`. Billcutter also allows `userinfo.email` and `userinfo.profile` and rejects any other grants before reading Gmail. Use supervised discovery if the dedicated OAuth client receives additional grants. Google's read grants cover the mailbox. Google supplies routing metadata for other messages in matching conversations. Billcutter discards messages outside the requested label and date window, and fetches individual bodies only after verifying membership. [Google Workspace CLI authorization](https://developers.google.com/workspace/guides/workspace-cli#sign-in-to-services) · [Gmail thread metadata](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_thread)
+
+After building the CLI, pass the exact, case-sensitive label name as shown in Gmail.
+
+```bash
+node apps/cost-saver-agent/dist/cli.js gmail \
+  --label 'Billing Receipts' --since 2026-12-01 --limit 25
+```
+
+The window starts at midnight UTC on `--since` and ends just before the run began, at whole-second precision. Billcutter verifies message metadata and sorts newest first, with the message ID breaking ties. It returns up to 25 messages by default (maximum 100). Add `--bodies` to fetch plain text, subject and attachment presence for the selected messages. Sender, subject and body are wrapped as untrusted text. A field marked `truncated` reached the local text cap. Keep saved output private and outside the checkout.
+
+JSON status `complete` covers the eligible results returned by Google. `limited` means the output cap excluded some eligible messages. Gmail search excludes drafts and normally excludes trash. Google may also filter messages, including spam or confidential content, without counting them in the response. Mailbox changes during pagination can affect the results. Reported omissions, incomplete metadata or a search that exceeds its work budget cause a nonzero exit with no partial JSON. [Gmail search coverage](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/search_threads)
 
 ### Read a dedicated Outlook billing folder locally
 
