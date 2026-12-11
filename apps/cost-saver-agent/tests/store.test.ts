@@ -615,11 +615,12 @@ describe('BillcutterStore', () => {
       store.upsertCase({ ...claimInput, status: 'planned', estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
 
       const otherProfile = store.upsertProfile({ ...comparisonProfileInput, planLabel: 'Other service' }).profile;
-      store.upsertCase({ ...claimInput, profileId: otherProfile.id, estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+      const relinkLegacyClaim = store.db.prepare('UPDATE cases SET profile_id = ? WHERE id = ?');
+      relinkLegacyClaim.run(otherProfile.id, claim.id);
       const mismatched = snapshot();
       expect(() => store.recordBillVerification(resolved)).toThrow('linked billing claim');
       expect(snapshot()).toEqual(mismatched);
-      store.upsertCase({ ...claimInput, profileId: profile.id, estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+      relinkLegacyClaim.run(profile.id, claim.id);
 
       if (!verifyFirst) {
         store.db.exec(`CREATE TRIGGER reject_verification BEFORE UPDATE ON bill_verifications
