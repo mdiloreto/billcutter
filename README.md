@@ -81,7 +81,13 @@ node "$WA_AGENTS_DIR/packages/mcp-sync/dist/cli.js" --profile negotiator --confi
   --with-skills ./skills --skill billcutter-negotiate --dry-run
 ```
 
-After checking the preview, rerun the applicable `mcp-sync` command without `--dry-run` to apply the configuration.
+After checking the preview, replace `--dry-run` with `--mode apply --out-dir <empty-directory>`.
+Use a separate output directory for each role. This writes the MCP configuration and skill
+files to that directory. Load each set in its own client profile.
+
+When applying to existing files, `mcp-sync` preserves MCP entries it does not manage.
+Check the client's active MCP servers before opening billing sources or starting outreach.
+Keep WhatsApp tools out of `ops` and billing sources out of `negotiator`.
 
 4. Register `http://127.0.0.1:8796/mcp` (read-only token) in Control Center to monitor tracked services, active cases, pending verifications, and verified savings alongside your WhatsApp mandates and approvals inbox.
 
