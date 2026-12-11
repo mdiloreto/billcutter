@@ -188,13 +188,16 @@ same profile and currency conflict when their periods share any date or they
 reuse the observed invoice reference. The report counts both conflicting and
 incomplete entries for review. Each complete, conflict-free period adds the
 positive comparison-minus-observed difference to realized savings.
+Totals above JavaScript's safe integer limit are returned as exact decimal strings in minor units.
 
 An active projection needs the latest regular evidence and an explicit case
 expiry snapshotted at recording. The expiry day is included. Monthly projections
 require two consecutive complete, conflict-free cycles for the same service,
 provider and currency, with the same nonnegative savings. The annualized amount
 uses that monthly savings times 12. One complete annual cycle can project its
-yearly difference directly. Newer incomplete or conflicting regular evidence
+yearly difference directly. The annualized projection reflects the rate at the
+cutoff date. Actual savings over the next 12 months can be lower if the offer
+expires sooner. Newer incomplete or conflicting regular evidence
 blocks a projection. One-time evidence contributes only to realized savings.
 [Savings evidence rules](openspec/specs/billcutter-agent/spec.md#requirement-versioned-savings-evidence-and-reporting)
 

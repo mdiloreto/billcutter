@@ -39,6 +39,7 @@ import {
   type Opportunity,
   type SavingsCase,
   type SavingsReport,
+  type SavingsReportAmount,
   type ServiceProfile,
 } from './store.js';
 
@@ -147,21 +148,25 @@ export function formatMinorAmount(minor: number, currency: string): string {
   return `${currency.toUpperCase()} ${major}`;
 }
 
+function formatSavingsReportAmount(amount: SavingsReportAmount, currency: string): string {
+  return typeof amount === 'number' ? formatMinorAmount(amount, currency) : `${currency} ${amount} minor units`;
+}
+
 export function renderSavingsReportLines(report: SavingsReport): string[] {
   if (report.evidenceCount === 0) {
     return ['Realized savings: no billing evidence recorded.'];
   }
 
   const realized = report.byCurrency.map((entry) =>
-    formatMinorAmount(entry.realizedSavingsMinor, entry.currency),
+    formatSavingsReportAmount(entry.realizedSavingsMinor, entry.currency),
   );
   const lines = [`Realized savings: ${realized.join(' | ')}`];
   const monthly = report.byCurrency
-    .filter((entry) => entry.projectedMonthlySavingsMinor > 0)
-    .map((entry) => `${formatMinorAmount(entry.projectedMonthlySavingsMinor, entry.currency)}/mo`);
+    .filter((entry) => entry.projectedMonthlySavingsMinor !== 0)
+    .map((entry) => `${formatSavingsReportAmount(entry.projectedMonthlySavingsMinor, entry.currency)}/mo`);
   const annual = report.byCurrency
-    .filter((entry) => entry.projectedAnnualizedSavingsMinor > 0)
-    .map((entry) => `${formatMinorAmount(entry.projectedAnnualizedSavingsMinor, entry.currency)}/yr`);
+    .filter((entry) => entry.projectedAnnualizedSavingsMinor !== 0)
+    .map((entry) => `${formatSavingsReportAmount(entry.projectedAnnualizedSavingsMinor, entry.currency)}/yr`);
   if (monthly.length > 0) {
     lines.push(`Projected monthly savings: ${monthly.join(' | ')}`);
   }

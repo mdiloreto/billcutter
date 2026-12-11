@@ -566,4 +566,41 @@ describe('Billcutter Domain MCP server', () => {
     expect(expired?.structuredContent?.body).toContain('Realized savings: ARS 10.00\nActive savings projection: none.');
     expect(sinks.mcpPull?.getEvent('digest:2026-07-01:evidence-isp')?.metadata?.verifiedMonthlySavingsMinor).toBe(0);
   });
+
+  it('returns exact large report totals as decimal strings and preserves them in digest text', async () => {
+    const { store, server } = setupServer();
+    const { url } = await server.start();
+    const { profile } = store.upsertProfile({
+      providerSlug: 'example-isp', country: 'AR', category: 'isp', planLabel: 'Example plan',
+      currency: 'ARS', baselineMonthlyMinor: 1000, currentMonthlyMinor: 500,
+    });
+    const { savingsCase } = store.upsertCase({
+      profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
+      channel: 'web_chat', status: 'verified', validUntil: '2026-06-30',
+    });
+    for (const [periodStart, periodEnd] of [['2026-04-01', '2026-04-30'], ['2026-05-01', '2026-05-31']] as const) {
+      store.recordSavingsEvidence({
+        caseId: savingsCase.id, currency: profile.currency, periodStart, periodEnd,
+        observedInvoiceRef: `invoice-${periodStart}`, comparisonInvoiceRef: `comparison-${periodStart}`,
+        cadence: 'monthly', complete: true, observedAmountMinor: 0, comparisonAmountMinor: Number.MAX_SAFE_INTEGER,
+      });
+    }
+    const report = await postMcp(url, READ_TOKEN, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'billcutter_savings_report', arguments: {} },
+    });
+    expect(report.json.result?.structuredContent).toMatchObject({
+      byCurrency: [{
+        realizedSavingsMinor: '18014398509481982',
+        projectedMonthlySavingsMinor: Number.MAX_SAFE_INTEGER,
+        projectedAnnualizedSavingsMinor: '108086391056891892',
+      }],
+    });
+    const digest = await postMcp(url, NOTIFY_TOKEN, {
+      jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'billcutter_digest_enqueue', arguments: {} },
+    });
+    expect(digest.json.result?.structuredContent?.body).toContain('ARS 18014398509481982 minor units');
+    expect(digest.json.result?.structuredContent?.body).toContain('ARS 108086391056891892 minor units/yr');
+  });
 });

@@ -32,12 +32,15 @@ El informe conserva el proveedor registrado y cuenta una sola vez la evidencia
 equivalente, incluso si se presenta en dos casos. Las evidencias incompletas
 o contradictorias se cuentan para revisión. El ahorro realizado suma las
 diferencias positivas de los períodos completos sin conflicto.
+Los totales que superan el límite de enteros seguros de JavaScript se devuelven como cadenas decimales exactas en unidades mínimas.
 
 La proyección mensual exige dos ciclos completos y consecutivos con el mismo
 ahorro para el mismo servicio, proveedor y moneda. Para un ciclo anual completo,
 usa la diferencia anual directamente. La proyección se mantiene hasta el
 vencimiento explícito que tenía el caso al registrar la evidencia, incluido
-ese día. Una evidencia recurrente más reciente, incompleta o en conflicto,
+ese día. La proyección anualizada refleja el ahorro vigente a la fecha de
+corte. El ahorro de los próximos 12 meses puede ser menor si la oferta vence
+antes. Una evidencia recurrente más reciente, incompleta o en conflicto,
 bloquea la proyección. Los cargos únicos aportan únicamente al ahorro realizado.
 [Reglas del informe de ahorro](openspec/specs/billcutter-agent/spec.md#requirement-versioned-savings-evidence-and-reporting)
 

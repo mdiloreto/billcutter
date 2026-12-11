@@ -251,6 +251,8 @@ export type SavingsSummary = z.infer<typeof SavingsSummarySchema>;
 
 const EvidenceCurrencySchema = z.string().trim().min(3).max(8).toUpperCase();
 const EvidenceAmountSchema = z.int().nonnegative();
+const SavingsReportAmountSchema = z.union([EvidenceAmountSchema, z.string().regex(/^[1-9]\d*$/)]);
+export type SavingsReportAmount = z.infer<typeof SavingsReportAmountSchema>;
 const InvoiceRefSchema = z.string().trim().min(1).max(256);
 const savingsEvidenceFields = {
   caseId: z.string().min(1).max(128),
@@ -304,11 +306,15 @@ const evidenceCountFields = {
 const CurrencySavingsReportSchema = z.strictObject({
   currency: EvidenceCurrencySchema,
   ...evidenceCountFields,
-  realizedSavingsMinor: EvidenceAmountSchema,
-  projectedMonthlySavingsMinor: EvidenceAmountSchema,
-  projectedAnnualizedSavingsMinor: EvidenceAmountSchema,
+  realizedSavingsMinor: SavingsReportAmountSchema,
+  projectedMonthlySavingsMinor: SavingsReportAmountSchema,
+  projectedAnnualizedSavingsMinor: SavingsReportAmountSchema,
 });
-type CurrencySavingsReport = z.infer<typeof CurrencySavingsReportSchema>;
+type CurrencySavingsTotals = Pick<z.infer<typeof CurrencySavingsReportSchema>, 'currency' | keyof typeof evidenceCountFields> & {
+  realizedSavingsMinor: bigint;
+  projectedMonthlySavingsMinor: bigint;
+  projectedAnnualizedSavingsMinor: bigint;
+};
 
 export const SavingsReportSchema = z.strictObject({
   version: z.literal(2),
@@ -825,6 +831,12 @@ const EVIDENCE_CASE_STATUSES = new Set<CaseStatus>([
 
 function observedSavings(evidence: ReportEvidence): number {
   return evidence.comparisonAmountMinor - evidence.observedAmountMinor;
+}
+
+const MAX_SAFE_REPORT_AMOUNT = BigInt(Number.MAX_SAFE_INTEGER);
+
+function serializeReportAmount(amount: bigint): SavingsReportAmount {
+  return amount <= MAX_SAFE_REPORT_AMOUNT ? Number(amount) : amount.toString();
 }
 
 function canProjectSavings(
@@ -1874,7 +1886,7 @@ export function createBillcutterStore(
       const providerSlug = filter.providerSlug === undefined
         ? null
         : normalizeProviderSlug(filter.providerSlug);
-      const byCurrency = new Map<string, CurrencySavingsReport>();
+      const byCurrency = new Map<string, CurrencySavingsTotals>();
       const regularByProfile = new Map<string, ReportEvidence[]>();
 
       for (const row of stmtListReportEvidence.all(asOfDate, asOfDate)) {
@@ -1894,7 +1906,7 @@ export function createBillcutterStore(
         if (totals === undefined) {
           totals = {
             currency: evidence.currency, evidenceCount: 0, conflictCount: 0, incompleteCount: 0,
-            realizedSavingsMinor: 0, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0,
+            realizedSavingsMinor: 0n, projectedMonthlySavingsMinor: 0n, projectedAnnualizedSavingsMinor: 0n,
           };
           byCurrency.set(evidence.currency, totals);
         }
@@ -1902,7 +1914,7 @@ export function createBillcutterStore(
         totals.conflictCount += Number(evidence.conflict);
         totals.incompleteCount += Number(!evidence.complete);
         if (evidence.complete && !evidence.conflict) {
-          totals.realizedSavingsMinor += Math.max(0, observedSavings(evidence));
+          totals.realizedSavingsMinor += BigInt(Math.max(0, observedSavings(evidence)));
         }
       }
 
@@ -1914,16 +1926,23 @@ export function createBillcutterStore(
         if (totals === undefined || !canProjectSavings(latest, earlier, asOfDate)) {
           continue;
         }
-        const amount = observedSavings(latest);
+        const amount = BigInt(observedSavings(latest));
         if (latest.cadence === 'monthly') {
           totals.projectedMonthlySavingsMinor += amount;
-          totals.projectedAnnualizedSavingsMinor += amount * 12;
+          totals.projectedAnnualizedSavingsMinor += amount * 12n;
         } else {
           totals.projectedAnnualizedSavingsMinor += amount;
         }
       }
 
-      const currencies = [...byCurrency.values()].sort((a, b) => a.currency.localeCompare(b.currency));
+      const currencies = [...byCurrency.values()]
+        .sort((a, b) => a.currency.localeCompare(b.currency))
+        .map((totals) => ({
+          ...totals,
+          realizedSavingsMinor: serializeReportAmount(totals.realizedSavingsMinor),
+          projectedMonthlySavingsMinor: serializeReportAmount(totals.projectedMonthlySavingsMinor),
+          projectedAnnualizedSavingsMinor: serializeReportAmount(totals.projectedAnnualizedSavingsMinor),
+        }));
       return SavingsReportSchema.parse({
         version: 2,
         providerSlug,

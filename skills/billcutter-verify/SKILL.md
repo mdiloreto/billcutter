@@ -89,7 +89,11 @@ Evaluate the billed amount against the accepted case record:
 
 Each verification covers one bill. Retrying the already verified amount returns the same result. For a different amount, review the invoice and the existing verification with the owner.
 
-After handling the verification outcome, record savings evidence on the linked case when both sanitized invoice references and the comparable amounts can be verified. Pass `caseId`, `currency`, inclusive `periodStart` and `periodEnd`, `cadence` (`monthly`, `annual`, or `one_time`), `observedInvoiceRef`, `comparisonInvoiceRef`, and the tax-inclusive `observedAmountMinor` and `comparisonAmountMinor` in that cycle's units. Set `complete` only for evidence covering the full period for the same service and currency. You may add sanitized notes about partial evidence. Leave the savings amount unknown if the underlying dates, references, or comparable amounts are missing. Surface any conflicting or incomplete evidence for review and use `billcutter_savings_report` for totals.
+When a bill is verified, record savings evidence on the linked case when both sanitized invoice references and the comparable amounts can be verified. Pass `caseId`, `currency`, inclusive `periodStart` and `periodEnd`, `cadence` (`monthly`, `annual`, or `one_time`), `observedInvoiceRef`, `comparisonInvoiceRef`, and the tax-inclusive `observedAmountMinor` and `comparisonAmountMinor` in that cycle's units. Set `complete: true` only for evidence covering the full period for the same service and currency. If you record a partial bill for review, use `complete: false` and add any relevant sanitized notes. Leave the savings amount unknown if the underlying dates, references, or comparable amounts are missing. Surface any conflicting or incomplete evidence for review and use `billcutter_savings_report` for totals.
+
+For a later monthly or annual bill with no due verification task, use `billcutter_case_list` to find the service's linked `verified` or `closed` case. Check the new bill against the same service and billing terms, then use `billcutter_savings_evidence_record` to add its period. Each `billcutter_verification_record` result applies to the original bill.
+
+Follow the claim steps above for an unresolved overcharge or terms mismatch. Defer the evidence write until the correction is documented for a complete billing period and the linked case is eligible to record it.
 
 ### Step 4 — Present Verification Report & Claim Brief to Owner
 
