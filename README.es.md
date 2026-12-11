@@ -13,6 +13,11 @@
 
 El agente guarda el seguimiento en SQLite en tu equipo. Puedes usar tu cliente de IA compatible sin configurar una clave de API de un modelo. El programador local funciona sin consumir tokens. Tú apruebas los cambios de plan, las cancelaciones y otros compromisos. El agente rechaza patrones de datos sensibles. Evita incluir contraseñas, códigos de verificación y datos de tarjetas en tus registros.
 
+El resumen suma los ahorros registrados por caso. Dos casos pueden contar dos veces
+la misma factura y la proyección a 12 meses incluye ahorros de ofertas vencidas.
+Registra cada factura en un solo caso y revisa los períodos y los vencimientos
+antes de usar los totales para presupuestar.
+
 ## Guías de atención en Latinoamérica
 
 Las guías proporcionan rutas de atención, frases para pedir una revisión del precio o de las comisiones y canales alternativos.
