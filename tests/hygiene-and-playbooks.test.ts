@@ -162,7 +162,7 @@ describe('scripts/lint-playbooks.mjs', () => {
     expect(res.stdout).toContain('6 playbooks validated, 0 errors');
   });
 
-  it('validates playbooks/ar/comafi.md for multi-channel web_chat + formal_email BCRA routing and zero PII', () => {
+  it('documents the Comafi claim and BCRA second-instance routes without PII', () => {
     const comafiPath = join(REPO_ROOT, 'playbooks', 'ar', 'comafi.md');
     const content = readFileSync(comafiPath, 'utf8');
 
@@ -170,12 +170,23 @@ describe('scripts/lint-playbooks.mjs', () => {
     expect(content).toMatch(/^provider:\s*"Banco Comafi"$/m);
     expect(content).toMatch(/^country:\s*"ar"$/m);
     expect(content).toMatch(/^category:\s*"bank"$/m);
-    expect(content).toContain('web_chat');
-    expect(content).toContain('formal_email');
-    expect(content).toContain('BCRA');
-    expect(content).toContain('Protección de los Usuarios de Servicios Financieros');
+    expect(content).toMatch(/^verificationRequirement:.*Owner must confirm the official Banco Comafi channel/m);
+    expect(content).toContain('without explicit owner approval');
     expect(content).toContain('<CASE_NUMBER>');
-    expect(content).toContain('billcutter_case_upsert');
+    expect(content).toMatch(/billcutter_case_upsert` in a separate `ops` session/);
+    expect(content).not.toContain('<OFFICIAL_CLAIMS_EMAIL>');
+
+    const fallbackChannels = content.split('## Fallback Channels\n')[1]?.split('\n') ?? [];
+    const bankRoute = fallbackChannels.find((line) => line.includes('https://www.comafi.com.ar/usuario-fiduciario/'));
+    const regulatorRoute = fallbackChannels.find((line) =>
+      line.includes('https://www.bcra.gob.ar/reclamo-productos-servicios-financieros/'),
+    );
+    expect(bankRoute).toContain("the owner can use the bank's listed contact form");
+    expect(bankRoute).toContain('claim number and filing date');
+    expect(regulatorRoute).toContain('unresolved financial claim or an unsatisfactory response');
+    expect(regulatorRoute).toContain('the owner can use the BCRA');
+    expect(regulatorRoute).toContain('second-instance web form');
+    expect(regulatorRoute).toContain('at least 10 business days have passed from filing with Banco Comafi');
 
     const dir = createTempDir('billcutter-comafi-');
     mkdirSync(join(dir, 'playbooks', 'ar'), { recursive: true });

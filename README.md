@@ -186,16 +186,16 @@ Standard `SKILL.md` packages compatible with Claude Desktop, Claude Code, OpenCo
 
 ## Community Playbooks (`playbooks/`)
 
-Provider menus, business hours, local-language escalation scripts, and fallback channels live in declarative Markdown files with validated YAML frontmatter—completely decoupled from TypeScript code:
+The Markdown playbooks link to public sources for contact channels and include suggested escalation scripts. In these guides, `lastVerified` dates the public-source review. Follow the options shown in the live menu and confirm availability for the service or package before outreach.
 
 | Country | Provider | Playbook | Primary Routing |
 | --- | --- | --- | --- |
-| `ar` | Movistar Argentina | [`playbooks/ar/movistar.md`](playbooks/ar/movistar.md) | Verified WhatsApp Business Menu + human retention escalation |
-| `ar` | Banco Galicia | [`playbooks/ar/galicia.md`](playbooks/ar/galicia.md) | Verified WhatsApp Business Menu + fee-waiver retention desk |
-| `ar` | Banco Santander Argentina | [`playbooks/ar/santander.md`](playbooks/ar/santander.md) | Verified WhatsApp + tier-specialist pushback / `Superlínea` pivot |
-| `ar` | Banco Comafi | [`playbooks/ar/comafi.md`](playbooks/ar/comafi.md) | Multi-channel pivot to supervised `web_chat` + formal BCRA `formal_email` |
-| `ar` | ICBC Argentina | [`playbooks/ar/icbc.md`](playbooks/ar/icbc.md) | Verified WhatsApp + structured phone-retention pivot |
-| `uy` | Banco Itaú Uruguay | [`playbooks/uy/itau-uy.md`](playbooks/uy/itau-uy.md) | Verified WhatsApp + fee-waiver / downgrade checklist |
+| `ar` | Movistar Argentina | [`playbooks/ar/movistar.md`](playbooks/ar/movistar.md) | WhatsApp sales and plan changes, Mi Movistar or phone for support |
+| `ar` | Banco Galicia | [`playbooks/ar/galicia.md`](playbooks/ar/galicia.md) | Gala on WhatsApp and phone support |
+| `ar` | Banco Santander Argentina | [`playbooks/ar/santander.md`](playbooks/ar/santander.md) | Santi on WhatsApp and SuperLínea phone support |
+| `ar` | Banco Comafi | [`playbooks/ar/comafi.md`](playbooks/ar/comafi.md) | Sofía on WhatsApp, bank claim channels, BCRA second-instance form |
+| `ar` | ICBC Argentina | [`playbooks/ar/icbc.md`](playbooks/ar/icbc.md) | ICBC Hola WhatsApp advisors and phone support |
+| `uy` | Banco Itaú Uruguay | [`playbooks/uy/itau-uy.md`](playbooks/uy/itau-uy.md) | Paquete Full WhatsApp team, general phone and claim form |
 
 Want to add a provider in your country? Copy [`playbooks/TEMPLATE.md`](playbooks/TEMPLATE.md) and follow [`CONTRIBUTING.md`](CONTRIBUTING.md)—zero TypeScript edits required.
 

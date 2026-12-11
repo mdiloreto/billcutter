@@ -20,22 +20,22 @@ hardStops:
   - "Never send automated persistence messages outside Mon–Fri 08:00–20:00 America/Argentina/Buenos_Aires"
   - "Never accept a binding fee waiver with conditions, package downgrade, or cancellation without explicit owner approval"
   - "Never lie if directly asked whether an automated assistant is helping compose messages"
-lastVerified: "2026-12-09"
+lastVerified: "2026-12-11"
 ---
 
-# ICBC Argentina — Business-Hours Letter-Menu & Retention Redirect Playbook
+# ICBC Argentina — Package and Card Maintenance Fee Playbook
 
-Covers package/card maintenance fee reviews with ICBC Argentina via `<OFFICIAL_VERIFIED_CHANNEL>`. ICBC's WhatsApp assistant relies heavily on business-hours-gated letter menus (`A`, `B`, `C`, ...) and frequently routes formal retention waivers to a dedicated retention phone desk.
+Covers package and card maintenance fees. ICBC Hola publishes WhatsApp access to advisors Monday through Friday from 08:00 to 20:00 Buenos Aires time and lists phone support. [ICBC Hola](https://www.icbc.com.ar/personas/productos-servicios/canales-servicio/hola/%21ut/p/z0/04_Sj9CPykssy0xPLMnMz0vMAfIjo8ziLY0MzTw8TIx8DdzcjAwcncJMTTxdTIwsLE30C7IdFQFds_AG/)
 
 ## Menu Navigation
 
-- **Strict business-hours window**: Start and maintain sessions strictly inside `Mon–Fri 08:00–20:00 America/Argentina/Buenos_Aires` so the `"Hablar con un asesor"` branch is available.
-- **Letter-menu navigation pattern**:
+- Start and maintain sessions inside the published advisor window. Check the menu shown in the active session.
+- If the assistant offers a menu, use the displayed options.
   1. Start with a concise greeting to trigger the root menu.
-  2. Follow the **Cards / Packages** branch (e.g., `Tarjetas` or `Paquetes / Cuentas`) using `wa_menu_reply` if interactive buttons/lists are present, or deterministically sending the matching letter/option label via `wa_send_text` with a new idempotency key when text menus are shown or an interactive menu expires.
+  2. If the menu offers a card or package option, use `wa_menu_reply` for fresh interactive buttons or lists. For text menus or expired menus, send the visible letter or option label via `wa_send_text` with a new idempotency key.
   3. **User-authorized ID step**: If the bot asks for a basic document number to look up the queue, pause and confirm with the owner if not explicitly pre-authorized for this session; **never** provide passwords, PINs, tokens, or OTPs.
-  4. Select the **"Hablar con un asesor"** (Talk to Advisor) option once unlocked in the submenu.
-- **Bot timeout & reset recovery**: If the bot resets to the main menu during silence or queue waiting, detect the reset prompt cleanly and re-enter the letter-menu path from step 1 rather than sending out-of-context free text into a menu state.
+  4. Select the advisor option if the current menu offers it.
+- If the bot resets, read the new menu before replying.
 
 ## Human Escalation Tactics
 
@@ -53,7 +53,7 @@ Covers package/card maintenance fee reviews with ICBC Argentina via `<OFFICIAL_V
 
 ## Written-Terms Checklist
 
-Before escalating an offer or phone-retention handoff to the owner, capture in writing and log via `billcutter_case_upsert`:
+Capture the terms in writing and give the owner a sanitized summary to record with `billcutter_case_upsert` in a separate `ops` session.
 
 - [ ] Written case / management number (`<CASE_NUMBER>`)
 - [ ] Current and proposed **final tax-inclusive monthly fee**
@@ -72,5 +72,5 @@ Before escalating an offer or phone-retention handoff to the owner, capture in w
 ## Fallback Channels
 
 - Official WhatsApp Business channel: `<OFFICIAL_VERIFIED_CHANNEL>` (verified badge required).
-- Official retention phone line: `<OFFICIAL_RETENTION_LINE>` (primary fallback when WhatsApp advisor states retention waivers are phone-only; provide owner with `<CASE_NUMBER>` and pre-briefed script).
+- Hand off to the owner for ICBC Hola phone support if chat cannot handle the waiver inquiry. Include `<CASE_NUMBER>` if available and a concise script.
 - Official branch / executive advisor channel: human-only fallback for written package changes.

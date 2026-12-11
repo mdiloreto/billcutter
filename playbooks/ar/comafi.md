@@ -9,7 +9,7 @@ businessHours:
     - days: [Mon, Tue, Wed, Thu, Fri]
       start: "09:00"
       end: "18:00"
-verificationRequirement: "MANDATORY: Owner must visually confirm official Banco Comafi channels (<OFFICIAL_VERIFIED_CHANNEL>, official web chat portal, and official claims email <OFFICIAL_CLAIMS_EMAIL>) before any outreach."
+verificationRequirement: "Owner must confirm the official Banco Comafi channel before outreach and visually verify the badge for <OFFICIAL_VERIFIED_CHANNEL> when using WhatsApp."
 escalationTriggers:
   - "Automated WhatsApp or web chat assistant loops in self-service links without routing to a human advisor"
   - "Human advisor refuses to provide a written claim number (<CASE_NUMBER>) or written fee-waiver/cancellation confirmation"
@@ -20,34 +20,29 @@ hardStops:
   - "Never accept a binding fee waiver with new paid products, package downgrade, or irreversible product cancellation without explicit owner approval"
   - "Always demand a written claim number (<CASE_NUMBER>) and written confirmation of any waiver or cancellation"
   - "Never lie if directly asked whether an automated assistant is helping draft messages"
-lastVerified: "2026-12-10"
+lastVerified: "2026-12-11"
 ---
 
-# Banco Comafi — Multi-Channel Web Chat & Formal BCRA Written-Claim Playbook
+# Banco Comafi — Package Fees and Financial Claims Playbook
 
-Covers account/package maintenance fee waivers (`bonificación de mantenimiento de cuenta / paquete`), billing discrepancy claims, and formal product cancellations with Banco Comafi (Argentina). Because Comafi's automated messaging channels frequently deflect retention or formal cancellation requests without direct WhatsApp human escalation, this playbook prioritizes a clean multi-channel pivot to supervised **`web_chat`** and **`formal_email`** backed by Banco Central de la República Argentina (BCRA) consumer-protection rules.
+Covers maintenance-fee reviews, billing discrepancies, and requests for written cancellation terms. Banco Comafi publishes its virtual assistant Sofía on WhatsApp and phone support from 08:00 to 20:00 on business days. The playbook uses 09:00–18:00 on weekdays as a conservative WhatsApp contact window. Confirm human availability in the selected channel. [Banco Comafi contact channels](https://www.comafi.com.ar/Como-consulto-el-saldo-de-mis-cuentas-y-productos-1148.note.aspx)
 
 ## Menu Navigation
 
-- **Pre-flight channel verification**: Confirm official verified badges and official domain/contact addresses (`<OFFICIAL_VERIFIED_CHANNEL>`, official web chat portal, `<OFFICIAL_CLAIMS_EMAIL>`) before initiating contact.
-- **Business-hours discipline**: Initiate interactive chat strictly inside `Mon–Fri 09:00–18:00 America/Argentina/Buenos_Aires` when human customer-service advisors are staffed.
-- **Automated chat detection**:
-  - When interacting via `<OFFICIAL_VERIFIED_CHANNEL>` (if available and authorized under a bounded `personal` mandate), use `wa_menu_reply` on fresh interactive menus and fall back to `wa_send_text` only on `ERR_UNSUPPORTED_OPERATION` or expired menus.
-  - If the automated WhatsApp or web assistant repeats FAQ links, redirects to Home Banking login, or fails to route to a human advisor within two turns, **stop retrying the bot** and trigger a clean Multi-Channel Pivot (`billcutter_case_upsert` -> `web_chat` or `formal_email`).
-- **Supervised `web_chat` boundary**: When pivoting to Comafi's official web chat, the owner handles any portal access personally; the agent strictly drafts concise written negotiation messages and never enters credentials, tokens, or OTPs.
+- Ask the owner to verify the selected channel against the bank's official site before outreach. For WhatsApp, verify the alias and badge.
+- Use `wa_menu_reply` on a fresh interactive menu when the options shown match the inquiry. For an expired menu or `ERR_UNSUPPORTED_OPERATION`, use the visible option label and a fresh idempotency key if a text reply is appropriate.
+- If Sofía repeats self-service links or cannot hand off to a person within two turns, stop retrying and give the owner the summary for phone or a bank claim. The owner handles any authenticated session.
 
 ## Human Escalation Tactics
 
-- **In supervised `web_chat` or WhatsApp chat (during business hours)**: Use concise, polite Spanish requests aimed at written terms and an official ticket reference:
+- If a human advisor is available, ask for written terms and an official reference using wording like this.
   - `"Hola, necesito gestionar por escrito la bonificación del 100% del mantenimiento de mi paquete/cuenta o conocer alternativas de menor costo con un asesor humano."`
   - `"Por favor indicarme el número de gestión o reclamo por escrito (<CASE_NUMBER>) para dejar constancia de esta consulta."`
   - `"Si este canal no puede emitir confirmación escrita de bonificación o baja, solicito el canal formal de reclamos conforme a la normativa del BCRA."`
 - **Immediate auto-stop on human join**: If a named human advisor responds in WhatsApp, immediately stop automated persistence loops, alert the owner, and continue interactively.
-- **Formal written email escalation (`formal_email`)**: When chat cannot resolve a fee waiver, billing discrepancy, or product cancellation in writing, pivot the case channel in `billcutter_case_upsert` to `formal_email` and prepare a formal written claim addressed to `<OFFICIAL_CLAIMS_EMAIL>` citing BCRA's **"Protección de los Usuarios de Servicios Financieros"** (Texto Ordenado BCRA):
-  - Explicitly request an official **written claim/management number (`<CASE_NUMBER>`)** upon receipt.
-  - Explicitly request **written confirmation** of the agreed fee waiver, refund/credit adjustment, or product cancellation (*"constancia escrita de bonificación / baja"* and cessation of future maintenance fees).
-  - Keep the draft factual, calm, and free of sensitive credentials (never include passwords, tokens, PINs, CVVs, or full card PANs).
-  - Example sanitized Spanish email template (owner reviews and sends manually):
+- For a billing dispute or confirmation that the chat cannot resolve, give the owner a sanitized draft and the known case reference. The owner presents the claim through a channel listed by Banco Comafi, such as the contact form, phone, or a written submission at a branch. Ask for the claim number and retain the filing date. The owner relays the filing method, date, and any claim number to a separate `ops` session for the case record. [Banco Comafi financial-user service](https://www.comafi.com.ar/usuario-fiduciario/)
+
+Example draft for a written submission to Banco Comafi.
 
 ```text
 Asunto: Solicitud de bonificación / reclamo formal — <PRODUCT_OR_PACKAGE_TIER> (<BILLING_PERIOD>)
@@ -61,12 +56,12 @@ Argentina (BCRA), solicito formalmente por escrito:
 1. La revisión y bonificación del 100% del cargo de mantenimiento correspondiente a
    <PRODUCT_OR_PACKAGE_TIER> para el período <BILLING_PERIOD> (o, en su defecto, el
    detalle escrito de alternativas sin costo adicional ni productos vinculados).
-2. La emisión inmediata del número de gestión / reclamo por escrito (<CASE_NUMBER>).
+2. El número de gestión o reclamo por escrito (<CASE_NUMBER>).
 3. La confirmación escrita de las condiciones finales impuestos incluidos (o, en caso de
    solicitar la baja de producto, la constancia escrita de baja definitiva y cese de cargos).
 
-Aclaración: esta comunicación es únicamente para obtener propuesta y constancia por escrito;
-no autorizo la contratación de nuevos productos ni cargos adicionales.
+Solicito una propuesta y constancia por escrito. No autorizo la contratación de nuevos
+productos ni cargos adicionales.
 
 Atentamente,
 <OWNER_DISPLAY_NAME>
@@ -81,7 +76,7 @@ Atentamente,
 
 ## Written-Terms Checklist
 
-Before escalating an offer or closing a claim for owner approval, capture in writing and log via `billcutter_case_upsert`:
+Capture the terms in writing and give the owner a sanitized summary to record with `billcutter_case_upsert` in a separate `ops` session.
 
 - [ ] Official written claim, ticket, or management number (`<CASE_NUMBER>`)
 - [ ] Exact final monthly/annual fee **including VAT and all taxes** (current vs. proposed waived/downgraded fee)
@@ -99,8 +94,6 @@ Before escalating an offer or closing a claim for owner approval, capture in wri
 
 ## Fallback Channels
 
-- Official automated/supervised web chat portal: `<OFFICIAL_WEB_CHAT_PORTAL>` (primary interactive pivot when WhatsApp does not escalate to humans; owner logs in personally).
-- Official formal claims email: `<OFFICIAL_CLAIMS_EMAIL>` (primary written escalation channel citing BCRA *"Protección de los Usuarios de Servicios Financieros"* for written `<CASE_NUMBER>` and waiver/cancellation confirmation).
-- Official WhatsApp Business channel: `<OFFICIAL_VERIFIED_CHANNEL>` (verified badge mandatory before any outreach).
-- Official customer support / retention phone line: `<OFFICIAL_SUPPORT_PHONE>` (human-only phone fallback with prepared script and `<CASE_NUMBER>`).
-- Official branch / formal BCRA consumer-protection filing: human-only escalation if written bank response exceeds statutory BCRA deadlines or remains unresolved.
+- Use Sofía for inquiries on the verified WhatsApp channel. Hand off to the owner for bank phone support when a human advisor is needed. [Banco Comafi contact channels](https://www.comafi.com.ar/Como-consulto-el-saldo-de-mis-cuentas-y-productos-1148.note.aspx)
+- For a formal claim, the owner can use the bank's listed contact form, phone, or branch. Keep the claim number and filing date. [Banco Comafi financial-user service](https://www.comafi.com.ar/usuario-fiduciario/)
+- For an unresolved financial claim or an unsatisfactory response, the owner can use the BCRA's second-instance web form once at least 10 business days have passed from filing with Banco Comafi. Keep the bank claim number and response, if any. [BCRA financial product and service claims](https://www.bcra.gob.ar/reclamo-productos-servicios-financieros/)

@@ -56,6 +56,7 @@ Provider routing MUST live in declarative Markdown files with validated YAML fro
 - **WHEN** a community contributor opens a PR adding `playbooks/es/movistar.md` or updating `playbooks/ar/movistar.md`
 - **THEN** CI validates the YAML frontmatter schema, required safety hard-stop sections, and zero-PII rules via `npm run lint:playbooks` and `npm run check:pii` without requiring code changes to `billcutter-agent`
 
-#### Scenario: Starter playbooks reflect multi-channel real-world routing without PII
-- **WHEN** the Argentina starter playbooks (`movistar`, `galicia`, `santander`, `comafi`) are validated by CI
-- **THEN** `movistar` and `galicia` prioritize WhatsApp escalation with Business Menu hints, `santander` documents non-escalating WhatsApp bot redirects and specialist fallback, `comafi` documents web chat plus formal BCRA consumer-regulation email escalation requiring written confirmation and `<CASE_NUMBER>`, and all playbooks pass zero-PII validation
+#### Scenario: Starter playbooks document sourced routes without PII
+- **WHEN** an operator consults a starter playbook before outreach
+- **THEN** the playbook links to published provider channels and explains which service, package, or advisor hours each source covers. The operator follows the live menu and checks human availability.
+- **AND** the Comafi playbook directs the owner to file with Banco Comafi first and retain `<CASE_NUMBER>` and the filing date. The BCRA web form is a separate second instance for unresolved or unsatisfactory claims after at least 10 business days have passed from filing with the bank.
