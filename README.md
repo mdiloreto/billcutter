@@ -35,8 +35,6 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Compare the next invoice with the promised tax-inclusive amount and written terms. Recording an overcharge opens a linked `planned` `billing_claim`. For a terms mismatch without an overcharge, the verification stays pending for review in `ops`.
 4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** The local SQLite scheduler reads the profile's `discountExpiresOn` and sends idempotent renewal alerts using the configured lead time (15 days by default). It also sends overdue next-bill verification alerts and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
 
-If a provider uses a claim form, the owner files it and passes the filing details and reference to the separate `ops` session.
-
 The savings summary adds recorded savings by case. Separate cases can count the same
 invoice twice, and the 12-month projection includes savings from expired offers.
 Record each invoice in one case and check billing periods and expiry dates when
@@ -188,7 +186,7 @@ Standard `SKILL.md` packages compatible with Claude Desktop, Claude Code, OpenCo
 
 ## Community Playbooks (`playbooks/`)
 
-The Markdown playbooks link to public sources for contact channels and include suggested escalation scripts. In these guides, `lastVerified` dates the public-source review. Follow the options shown in the live menu and confirm availability for the service or package before outreach.
+The Markdown playbooks link to public sources for contact channels and include suggested escalation scripts. In these guides, `lastVerified` dates the public-source review. Follow the options shown in the live menu and confirm availability for the service or package before outreach. If a provider uses a claim form, the owner files it and passes the filing details and reference to the separate `ops` session.
 
 | Country | Provider | Playbook | Primary Routing |
 | --- | --- | --- | --- |
