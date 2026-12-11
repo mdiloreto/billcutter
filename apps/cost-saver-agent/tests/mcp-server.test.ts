@@ -8,9 +8,12 @@ import {
   CaseUpsertOutputSchema,
   ERR_SENSITIVE_DATA_FORBIDDEN,
   openBillcutterStore,
+  ProfileUpsertOutputSchema,
+  scanSensitiveData,
   SCHEDULE_ID_RENEWAL_REMINDERS,
   SCHEDULE_ID_VERIFICATION_ALERTS,
   SCHEDULE_ID_WEEKLY_PROMO_DIGEST,
+  VerificationRecordOutputSchema,
   type BillcutterStore,
 } from '../src/index.js';
 
@@ -18,6 +21,26 @@ const READ_TOKEN = 'TOKEN_BILLCUTTER_READ_UNIT_TEST';
 const PROPOSE_TOKEN = 'TOKEN_BILLCUTTER_PROPOSE_UNIT_TEST';
 const NOTIFY_TOKEN = 'TOKEN_BILLCUTTER_NOTIFY_UNIT_TEST';
 const LUHN_VALID_PAN = ['4111', '1111', '1111', '1111'].join('');
+// Hex-shaped fixture IDs with digit runs that pass the detector's Luhn check.
+const LEGACY_PROFILE_ID = 'prof_a11111111111409b';
+const LEGACY_CASE_ID = 'case_a22222222222402b';
+const LEGACY_VERIFICATION_ID = 'ver_a33333333333405b';
+
+const PROFILE_FIXTURE = {
+  providerSlug: 'fixture-isp',
+  country: 'AR',
+  category: 'isp',
+  planLabel: 'Example plan',
+  currency: 'ARS',
+  baselineMonthlyMinor: 3_000,
+  currentMonthlyMinor: 2_000,
+} as const;
+
+const CASE_FIXTURE = {
+  kind: 'negotiation',
+  providerSlug: PROFILE_FIXTURE.providerSlug,
+  channel: 'web_chat',
+} as const;
 
 interface JsonRpcResponse {
   readonly jsonrpc?: string;
@@ -87,6 +110,31 @@ async function postMcp(
     status: res.status,
     json: JSON.parse(text) as JsonRpcResponse,
   };
+}
+
+function callMcpTool(
+  url: string,
+  name: string,
+  args: Record<string, unknown>,
+  token = PROPOSE_TOKEN,
+) {
+  return postMcp(url, token, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  });
+}
+
+function seedCaseWithId(store: BillcutterStore, id: string): void {
+  const { savingsCase } = store.upsertCase(CASE_FIXTURE);
+  store.db.prepare('UPDATE cases SET id = ? WHERE id = ?').run(id, savingsCase.id);
+}
+
+function seedLegacySelectors(store: BillcutterStore): void {
+  const { profile } = store.upsertProfile(PROFILE_FIXTURE);
+  store.db.prepare('UPDATE service_profiles SET id = ? WHERE id = ?').run(LEGACY_PROFILE_ID, profile.id);
+  seedCaseWithId(store, LEGACY_CASE_ID);
 }
 
 describe('Billcutter Domain MCP server', () => {
@@ -409,6 +457,135 @@ describe('Billcutter Domain MCP server', () => {
     expect(parsedEnvelope.details?.domainCode).toBe(ERR_SENSITIVE_DATA_FORBIDDEN);
     expect(parsedEnvelope.message).not.toContain(LUHN_VALID_PAN);
     expect(store.listProfiles()).toHaveLength(0);
+  });
+
+  it('updates, links, amends, and verifies records through persisted opaque selectors', async () => {
+    const { store, server } = setupServer();
+    seedLegacySelectors(store);
+    const { url } = await server.start();
+    for (const id of [LEGACY_PROFILE_ID, LEGACY_CASE_ID, LEGACY_VERIFICATION_ID]) {
+      expect(scanSensitiveData(id)).toMatchObject({ ok: false, category: 'card_pan' });
+    }
+
+    const updated = await callMcpTool(url, 'billcutter_profile_upsert', {
+      ...PROFILE_FIXTURE, id: LEGACY_PROFILE_ID, planLabel: 'Updated example plan',
+    });
+    expect(ProfileUpsertOutputSchema.parse(updated.json.result?.structuredContent)).toMatchObject({
+      profile: { id: LEGACY_PROFILE_ID, planLabel: 'Updated example plan' }, created: false,
+    });
+
+    const linked = await callMcpTool(url, 'billcutter_case_upsert', {
+      ...CASE_FIXTURE, id: LEGACY_CASE_ID, profileId: LEGACY_PROFILE_ID,
+    });
+    expect(CaseUpsertOutputSchema.parse(linked.json.result?.structuredContent)).toMatchObject({
+      case: { id: LEGACY_CASE_ID, profileId: LEGACY_PROFILE_ID, status: 'planned' }, created: false,
+    });
+
+    const amended = await callMcpTool(url, 'billcutter_case_upsert', {
+      ...CASE_FIXTURE,
+      id: LEGACY_CASE_ID,
+      status: 'accepted_by_user',
+      achievedMonthlyMinor: 2_000,
+      comparisonAmountMinor: 3_000,
+      comparisonEvidence: 'Previous bill',
+    });
+    const { verification } = CaseUpsertOutputSchema.parse(amended.json.result?.structuredContent);
+    expect(verification).toMatchObject({ caseId: LEGACY_CASE_ID, status: 'pending' });
+    store.db.prepare('UPDATE bill_verifications SET id = ? WHERE case_id = ?')
+      .run(LEGACY_VERIFICATION_ID, LEGACY_CASE_ID);
+
+    for (const selector of [{ verificationId: LEGACY_VERIFICATION_ID }, { caseId: LEGACY_CASE_ID }]) {
+      const verified = await callMcpTool(url, 'billcutter_verification_record', {
+        ...selector, observedAmountMinor: 2_000, currency: 'ARS',
+      });
+      expect(VerificationRecordOutputSchema.parse(verified.json.result?.structuredContent)).toMatchObject({
+        verification: { id: LEGACY_VERIFICATION_ID, status: 'verified' },
+        parentCase: { id: LEGACY_CASE_ID, profileId: LEGACY_PROFILE_ID },
+        savingsEvent: { currency: 'ARS', monthlySavingsMinor: 1_000 },
+      });
+    }
+    expect(store.listProfiles()).toHaveLength(1);
+    expect(store.listCases()).toHaveLength(1);
+    expect(store.listSavingsEvents()).toHaveLength(1);
+  });
+
+  it('screens unresolved and wrong-type selectors, stored custom IDs, and non-selector fields', async () => {
+    const { store, server } = setupServer();
+    seedLegacySelectors(store);
+    const otherCaseId = 'case_a44444444444408b';
+    const unissuedSuffix = 'a55555555555405b';
+    const wrongPrefix = 'ver_a66666666666408b';
+    const partialId = LEGACY_CASE_ID.slice(0, -1);
+    const customId = `custom-${LUHN_VALID_PAN}`;
+    for (const id of [otherCaseId, wrongPrefix, customId]) {
+      seedCaseWithId(store, id);
+    }
+    store.db.prepare(`INSERT INTO bill_verifications (id, case_id, expected_check_date, expected_amount_minor)
+      VALUES (?, ?, ?, ?)`).run(LEGACY_VERIFICATION_ID, LEGACY_CASE_ID, '2026-07-01', 2_000);
+    const totalChanges = store.db.prepare('SELECT total_changes() AS changes');
+    const changesBeforeCalls = totalChanges.get();
+    const { url } = await server.start();
+    const verificationInput = { verificationId: LEGACY_VERIFICATION_ID, observedAmountMinor: 2_000 };
+    const profileTool = 'billcutter_profile_upsert';
+    const caseTool = 'billcutter_case_upsert';
+    const verificationTool = 'billcutter_verification_record';
+
+    for (const [tool, payload, field, prohibited] of [
+      [profileTool, PROFILE_FIXTURE, 'id', `prof_${unissuedSuffix}`],
+      [profileTool, PROFILE_FIXTURE, 'id', ` ${LEGACY_PROFILE_ID}`],
+      [profileTool, { ...PROFILE_FIXTURE, id: LEGACY_PROFILE_ID }, 'notes', LEGACY_PROFILE_ID],
+      [caseTool, CASE_FIXTURE, 'id', `case_${unissuedSuffix}`],
+      [caseTool, CASE_FIXTURE, 'id', partialId],
+      [caseTool, CASE_FIXTURE, 'id', wrongPrefix],
+      [caseTool, CASE_FIXTURE, 'id', customId],
+      [caseTool, CASE_FIXTURE, 'profileId', LEGACY_CASE_ID],
+      [caseTool, CASE_FIXTURE, 'profileId', `prof_${unissuedSuffix}`],
+      [caseTool, { ...CASE_FIXTURE, id: LEGACY_CASE_ID }, 'providerSlug', LEGACY_PROFILE_ID],
+      [caseTool, { ...CASE_FIXTURE, id: LEGACY_CASE_ID }, 'ticketRef', LEGACY_CASE_ID],
+      [caseTool, { ...CASE_FIXTURE, id: LEGACY_CASE_ID }, 'terms', LEGACY_CASE_ID],
+      [verificationTool, verificationInput, 'verificationId', `ver_${unissuedSuffix}`],
+      [verificationTool, verificationInput, 'verificationId', LEGACY_CASE_ID],
+      [verificationTool, verificationInput, 'verificationId', wrongPrefix],
+      [verificationTool, verificationInput, 'caseId', `case_${unissuedSuffix}`],
+      [verificationTool, verificationInput, 'notes', LEGACY_VERIFICATION_ID],
+      [verificationTool, verificationInput, 'currency', 'otp 1234'],
+    ] as const) {
+      expect(scanSensitiveData(prohibited).ok).toBe(false);
+      const rejected = await callMcpTool(url, tool, { ...payload, [field]: prohibited });
+      expect(rejected.json.result?.isError, `${tool}.${field}`).toBe(true);
+      const envelope = rejected.json.result?.content?.[0]?.text ?? '';
+      expect(JSON.parse(envelope)).toMatchObject({
+        code: 'ERR_SECRET_TRIPWIRE',
+        details: { domainCode: ERR_SENSITIVE_DATA_FORBIDDEN, fieldPath: `${tool}.${field}` },
+      });
+      expect(envelope).not.toContain(prohibited.trim());
+    }
+
+    expect(() => store.upsertProfile({ ...PROFILE_FIXTURE, notes: LEGACY_PROFILE_ID }))
+      .toThrow(expect.objectContaining({ fieldPath: 'profile.notes' }));
+    expect(() => store.upsertCase({ ...CASE_FIXTURE, terms: LEGACY_CASE_ID }))
+      .toThrow(expect.objectContaining({ fieldPath: 'case.terms' }));
+    expect(() => store.recordBillVerification({ ...verificationInput, notes: LEGACY_VERIFICATION_ID }))
+      .toThrow(expect.objectContaining({ fieldPath: 'verification.notes' }));
+
+    const mismatch = await callMcpTool(url, verificationTool, { ...verificationInput, caseId: otherCaseId });
+    const mismatchError = mismatch.json.result?.content?.[0]?.text;
+    expect(mismatchError).toContain('Verification does not belong to the supplied case');
+    expect(mismatchError).not.toContain(otherCaseId);
+    expect(mismatchError).not.toContain(LEGACY_VERIFICATION_ID);
+
+    const invalid = await callMcpTool(url, verificationTool, { ...verificationInput, unknown: true });
+    expect(invalid.json.result?.content?.[0]?.text).toContain('ERR_VALIDATION');
+    const denied = await callMcpTool(url, verificationTool, verificationInput, READ_TOKEN);
+    expect(denied.json.result?.content?.[0]?.text).toContain('ERR_POLICY_DENIED');
+
+    expect(store.listProfiles()).toHaveLength(1);
+    expect(store.getProfileById(LEGACY_PROFILE_ID)).toMatchObject({ planLabel: PROFILE_FIXTURE.planLabel });
+    expect(store.listCases()).toHaveLength(4);
+    expect(store.getCaseById(LEGACY_CASE_ID)).toMatchObject({ status: 'planned', profileId: null });
+    expect(store.getVerificationById(LEGACY_VERIFICATION_ID)).toMatchObject({ status: 'pending' });
+    expect(store.listSavingsEvents()).toHaveLength(0);
+    expect(totalChanges.get()).toEqual(changesBeforeCalls);
   });
 
   it('reports mixed-currency savings through MCP and the digest without a combined amount', async () => {

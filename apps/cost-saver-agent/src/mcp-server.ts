@@ -355,7 +355,6 @@ export function createBillcutterDomainTools(
       openWorldHint: false,
     },
     handler: (input) => {
-      assertNoSensitiveData(input, 'billcutter_profile_upsert');
       return store.upsertProfile({
         ...(input.id !== undefined ? { id: input.id } : {}),
         providerSlug: input.providerSlug,
@@ -375,7 +374,7 @@ export function createBillcutterDomainTools(
           ? { billingDayOfMonth: input.billingDayOfMonth }
           : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
-      });
+      }, 'mcp');
     },
   });
 
@@ -426,7 +425,6 @@ export function createBillcutterDomainTools(
       openWorldHint: false,
     },
     handler: (input) => {
-      assertNoSensitiveData(input, 'billcutter_case_upsert');
       const result = store.upsertCase({
         ...(input.id !== undefined ? { id: input.id } : {}),
         ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
@@ -453,7 +451,7 @@ export function createBillcutterDomainTools(
         ...(input.expectedCheckDate !== undefined
           ? { expectedCheckDate: input.expectedCheckDate }
           : {}),
-      });
+      }, 'mcp');
       return {
         case: result.savingsCase,
         created: result.created,
@@ -477,14 +475,13 @@ export function createBillcutterDomainTools(
       openWorldHint: false,
     },
     handler: (input) => {
-      assertNoSensitiveData(input, 'billcutter_verification_record');
       return store.recordBillVerification({
         ...(input.verificationId !== undefined ? { verificationId: input.verificationId } : {}),
         ...(input.caseId !== undefined ? { caseId: input.caseId } : {}),
         observedAmountMinor: input.observedAmountMinor,
         ...(input.currency !== undefined ? { currency: input.currency } : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
-      });
+      }, 'mcp');
     },
   });
 
