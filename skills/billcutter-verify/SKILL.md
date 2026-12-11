@@ -30,7 +30,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
   - `billcutter_verification_list` — list pending, due, or overdue next-bill verification tasks linked to accepted cases.
   - `billcutter_case_list` — retrieve the accepted case's promised final tax-inclusive amount, waiver percentage, validity window, and `ticket_ref`/`gestionId`.
   - `billcutter_profile_list` — inspect the tracked service baseline and renewal schedule.
-  - `billcutter_savings_summary` — check cumulative verified vs. expected savings.
+  - `billcutter_savings_summary` — check verified savings and estimates by currency. Historical amounts that cannot be reconciled with a documented comparison and verified charge appear under `legacyByCurrency`.
 - **Write (`propose` scope)**:
   - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. The tool returns the outcome from comparing the observed and promised amounts.
   - `billcutter_case_upsert` — enrich the returned claim by its `id`. Create a manual claim only when the evidence shows a discrepancy the amount comparison cannot detect.
@@ -41,10 +41,11 @@ This skill closes the accountability loop so negotiated savings are measured aga
 ### Step 1 — Load Due Verification Tasks & Promised Terms
 
 1. Call `billcutter_verification_list` to fetch all pending or overdue verification tasks.
-2. For each task, call `billcutter_case_list` (and `billcutter_profile_list`) to gather the exact verification baseline:
+2. Use `billcutter_case_list` and `billcutter_profile_list` with the task to gather the billing terms.
    - Provider, country, service/tier label, and currency.
    - Promised final **tax-inclusive** monthly amount (or expected `$0` maintenance fee / cancelled product absence).
    - Expected discount percentage, bundle credits, validity start/end dates, and original written `ticket_ref` / `gestionId`.
+   - Stored `comparisonAmountMinor` and `comparisonEvidence`, if captured at acceptance. Compare only the same service, currency, taxes, and full billing period.
 
 ### Step 2 — Inspect the New Invoice or Statement (Tier 0 / Tier 1 / Tier 2)
 
@@ -71,6 +72,7 @@ Evaluate the billed amount against the accepted case record:
 1. **Promised terms reflected in an amount at or below the expected charge (`verified`)**:
    - The promised discount, `$0` fee waiver, or cancellation is reflected cleanly on the statement and no existing bundle credit was silently dropped.
    - Call `billcutter_verification_record` with the verification ID, tax-inclusive observed amount in minor units, and currency. Keep the billing period and a sanitized evidence reference in the owner’s private evidence record.
+   - Report confirmed savings only when the response includes a `savingsEvent`. For an equal or higher charge compared with the documented amount, report the observed change. If the comparison is missing, report that the promised amount was verified and the savings are unknown.
    - Update `billcutter_profile_upsert` if needed so the verified monthly cost and expiry date stay accurate for T-15 renewal reminders.
 2. **Overcharge (`discrepancy_opened`)**:
    - The amount attributable to the same service and billing period exceeds the promised tax-inclusive total.
@@ -82,6 +84,8 @@ Evaluate the billed amount against the accepted case record:
 
 3. **Terms differ while the total is at or below the expected amount**:
    - Keep the original verification pending and explain the mismatch to the owner. If appropriate, create a separate planned claim in `ops` with the original ticket reference and sanitized evidence. The amount comparison would otherwise mark it verified.
+
+Each verification covers one bill. Retrying the already verified amount returns the same result. For a different amount, review the invoice and the existing verification with the owner.
 
 ### Step 4 — Present Verification Report & Claim Brief to Owner
 

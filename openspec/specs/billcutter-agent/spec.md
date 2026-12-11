@@ -34,6 +34,16 @@ Defines `billcutter-agent`, the deterministic Node.js domain agent in the public
 ### Requirement: Post-negotiation next-bill verification workflow
 Whenever a case enters `accepted_by_user` with a promised discount, fee waiver, or cancellation, `billcutter-agent` MUST automatically create a linked **Bill Verification Task** (queryable via `billcutter_verification_list` and updated via `billcutter_verification_record`) scheduled for the next billing cycle date so the user or `billcutter-verify` skill verifies on the next invoice/statement that the promised charge or `$0` waiver was actually applied, opening a follow-up `billing_claim` if discrepant.
 
+When creating a verification for a linked service profile, `billcutter-agent` MUST accept an optional `comparisonAmountMinor` paired with sanitized `comparisonEvidence`. That immutable amount represents the documented tax-inclusive charge that would apply without the change for the same service, currency, and billing period. The agent MUST create a verified savings event only when the observed bill conforms to the promise and is lower than the saved comparison. The summary MUST report stored events whose amount or currency cannot be reconciled with a documented comparison and verified charge in `legacyByCurrency` and exclude them from verified totals.
+
+#### Scenario: A conforming bill does not reduce the cost
+- **WHEN** the supported comparison is ARS 5,600 and both the accepted and observed amounts are ARS 6,000
+- **THEN** the agent marks the bill verified and creates no savings event
+
+#### Scenario: A verified bill is submitted again
+- **WHEN** the same verification is submitted again
+- **THEN** the agent returns the existing result for the same observed amount or rejects a different amount without recording another result or opening a claim
+
 #### Scenario: Next-bill verification triggers after billing date and flags discrepancy
 - **WHEN** the scheduled next-statement date arrives for an accepted discount case and verification has not yet been marked `verified` via `billcutter_verification_record`
 - **THEN** the IANA scheduler emits a single idempotent reminder via the configured Notification Sink asking to check the new invoice/statement against the recorded promised amount and ticket number
