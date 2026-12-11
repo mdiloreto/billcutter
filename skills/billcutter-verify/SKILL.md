@@ -75,7 +75,7 @@ Evaluate the billed amount against the accepted case record:
 2. **Overcharge (`discrepancy_opened`)**:
    - The amount attributable to the same service and billing period exceeds the promised tax-inclusive total.
    - Call `billcutter_verification_record` with the same fields and optional sanitized `notes`. Use the `followupCase` returned by the tool.
-   - If more context is needed, update the returned `planned` `billing_claim` by its existing case ID and preserve its provider, profile, kind, and channel. Useful context includes:
+   - If more context is needed, update the returned `planned` `billing_claim` by its existing case ID. Preserve its provider, profile, kind, channel, and exact `estimatedMonthlySavingsMinor`. Append context to its existing `terms.text`, including:
      - Reference to the original written `ticket_ref` / `gestionId` and acceptance date.
      - Promised tax-inclusive amount vs. actual billed amount and exact overcharge delta to refund/credit.
      - Recommended provider escalation channel from `playbooks/<country>/<provider>.md` (e.g., WhatsApp retention/billing desk, supervised `web_chat`, or `formal_email` citing consumer-protection rules).
