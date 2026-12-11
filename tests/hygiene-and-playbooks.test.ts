@@ -379,14 +379,25 @@ describe('skills/billcutter-verify/SKILL.md', () => {
 describe('deploy/compose.billcutter.yaml', () => {
   it('enforces hardened host-network loopback binding, read-only rootfs, dropped capabilities, and /healthz check', () => {
     const composePath = join(REPO_ROOT, 'deploy', 'compose.billcutter.yaml');
-    const content = readFileSync(composePath, 'utf8');
+    const content = readFileSync(composePath, 'utf8').replace(/\r\n/g, '\n');
+    const [initializer, agent = ''] = content.split('\n  billcutter-agent:\n');
 
-    expect(content).toMatch(/^\s*network_mode:\s*host$/m);
+    expect(agent).toMatch(/^\s*network_mode:\s*host$/m);
     expect(content).not.toMatch(/^\s*ports:\s*$/m);
-    expect(content).toMatch(/^\s*read_only:\s*true$/m);
-    expect(content).toMatch(/^\s*cap_drop:\s*\n\s*-\s*ALL$/m);
-    expect(content).toContain('no-new-privileges:true');
-    expect(content).toContain('http://127.0.0.1:8796/healthz');
-    expect(content).toMatch(/^\s*BILLCUTTER_HOST:\s*"127\.0\.0\.1"$/m);
+    expect(agent).toMatch(/^\s*read_only:\s*true$/m);
+    expect(agent).toMatch(/^\s*cap_drop:\s*\n\s*-\s*ALL$/m);
+    expect(agent).not.toContain('cap_add:');
+    expect(agent).toContain('no-new-privileges:true');
+    expect(agent).toContain('http://127.0.0.1:8796/healthz');
+    expect(agent).toMatch(/^\s*BILLCUTTER_HOST:\s*"127\.0\.0\.1"$/m);
+
+    expect(initializer).toMatch(/^\s*network_mode:\s*none$/m);
+    expect(initializer).toMatch(/^\s*read_only:\s*true$/m);
+    expect(initializer).toMatch(/^\s*cap_drop:\s*\n\s*-\s*ALL$/m);
+    expect(initializer).toContain('billcutter-data:/state');
+    expect(agent).toMatch(/depends_on:\s*\n\s*billcutter-volume-init:\s*\n\s*condition: service_completed_successfully/);
+    for (const name of ['BILLCUTTER_READ_TOKEN', 'BILLCUTTER_PROPOSE_TOKEN', 'BILLCUTTER_NOTIFY_TOKEN']) {
+      expect(agent).toContain(`${name}: "\${${name}:-}"`);
+    }
   });
 });

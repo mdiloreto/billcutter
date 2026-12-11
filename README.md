@@ -167,9 +167,23 @@ Want to add a provider in your country? Copy [`playbooks/TEMPLATE.md`](playbooks
 
 ## Deployment & Scheduling Options
 
-- **Hardened Docker Compose (`deploy/compose.billcutter.yaml`):** Non-root UID/GID `10001:10001`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `network_mode: host` with `BILLCUTTER_HOST` strictly pinned to `127.0.0.1`, `/healthz` healthcheck, and local SQLite persistence volume.
+- **Hardened Docker Compose (`deploy/compose.billcutter.yaml`).** The agent runs as `10001:10001` with a read-only root filesystem, all capabilities dropped, and `no-new-privileges`. It binds to loopback on the host network and persists SQLite in the `billcutter-data` volume. A one-shot initializer prepares the volume directory before the agent starts.
 - **Hardened Linux `systemd` service (`deploy/systemd/billcutter-agent.service`):** Dedicated `billcutter` user, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `UMask=0077`, and loopback-only binding.
 - **OS & AI-Client Schedule Templates (`templates/schedules/`):** Zero-token Linux `systemd` timers, macOS `launchd` plists, Windows Task Scheduler XML, plus isolated `ops`-profile weekly discovery templates for Claude Desktop and OpenCode. See [`templates/schedules/README.md`](templates/schedules/README.md).
+
+### Start with Docker Compose on Linux
+
+From a checkout whose built files and dependencies are readable by UID `10001`, run the following commands.
+
+```bash
+npm ci --ignore-scripts
+npm run build
+export BILLCUTTER_READ_TOKEN="$(openssl rand -hex 32)"
+docker compose -f deploy/compose.billcutter.yaml up -d --wait billcutter-agent
+curl -fsS http://127.0.0.1:8796/healthz
+```
+
+Keep the token for your local MCP client and reuse it when recreating the container. Set distinct `BILLCUTTER_PROPOSE_TOKEN` or `BILLCUTTER_NOTIFY_TOKEN` values when those scopes are needed. Docker operators can inspect the container environment, including these tokens. In existing volumes, the agent's UID needs write access to the SQLite files. The initializer changes ownership and permissions on the volume directory itself.
 
 ---
 
