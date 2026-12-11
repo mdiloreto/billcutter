@@ -41,7 +41,8 @@ Covers account/package maintenance fee waiver and tier-review negotiations with 
   - `"Por favor transferirme con un asesor humano del segmento correspondiente para revisar costos de mantenimiento y alternativas."`
 - **Persistence loop for specialist/tier advisor routing**: If routed into a waiting queue for a segment/tier advisor, run paced, business-hours-only check-ins within mandate rolling rate limits to prevent session timeout.
 - The instant a named human advisor or tier specialist replies, **stop automated persistence immediately**, notify the owner, and continue interactively.
-- If a human advisor explicitly confirms chat cannot load the retention waiver and mandates `Superlínea`, accept the redirect cleanly after requesting a written `<CASE_NUMBER>` and hand off to the owner.
+- If WhatsApp cannot reach a specialist, request a written `<CASE_NUMBER>` if available and hand off to the owner. A previously successful route in the official web chat was `Atención personalizada → Promociones`, then asking the first advisor for a transfer to the team that handles package fee waivers. The owner handles sign-in and relays turns from authenticated banking. Use `Superlínea` if the written route is unavailable.
+- If shown a retention offer in a cancellation flow, record it as a quote. Ask the specialist directly for a better waiver and pause before any action that could cancel or change the package.
 
 ## Negotiation Anchors
 
