@@ -42,7 +42,14 @@ jobs:
 
       - name: Verify the linked CLI entry point
         shell: bash
-        run: npm exec --offline --workspace @billcutter/cost-saver-agent -- billcutter-cli --help | grep -F 'billcutter-cli digest'
+        run: |
+          echo '::group::Verify the CLI through npm and a symbolic link'
+          entry_dir="$(mktemp -d)"
+          trap 'rm -f -- "$entry_dir/billcutter-cli"; rmdir -- "$entry_dir"' EXIT
+          ln -s "$PWD/apps/cost-saver-agent/dist/cli.js" "$entry_dir/billcutter-cli"
+          node "$entry_dir/billcutter-cli" --help | grep -F 'billcutter-cli digest'
+          npm exec --offline --workspace @billcutter/cost-saver-agent -- billcutter-cli --help | grep -F 'billcutter-cli digest'
+          echo '::endgroup::'
 
       - name: Typecheck workspaces
         run: npm run typecheck
