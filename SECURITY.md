@@ -26,9 +26,9 @@ We aim to acknowledge reports within 72 hours and coordinate a fix and disclosur
   - **Invariant I7 (Split-Profile Isolation)** removes outbound WhatsApp send tools entirely from the `ops` profile where untrusted discovery and invoice reading occur.
 
 ### 2. Invariant I7 — `ops` vs. `negotiator` Profile Split
-- **`ops` profile (`discount-research`, `billcutter-verify`):** Connects only to `billcutter-agent` (`read` + `propose`) and read-only discovery sources. Holds **zero** `wa-mcp-gateway` outbound send mandates or send tools.
-- **`negotiator` profile (`billcutter-negotiate`):** Connects only to `billcutter-agent` (`read` + `propose`) and a bounded single-alias `wa-mcp-gateway` negotiation mandate. Never shares a tool context with untrusted email/web connectors.
-- `@whatsapp-agents/mcp-sync` aborts fail-closed with `ERR_INVARIANT_I7` if unrestricted gateway read access is mixed with domain `propose` or `notify` scopes.
+- **`ops` profile (`discount-research`, `billcutter-verify`).** Connects to `billcutter-agent` with `read` and `propose` and to read-only discovery sources. It has no WhatsApp gateway access. The owner uses this separate session to record reviewed case updates from the negotiation handoff.
+- **`negotiator` profile (`billcutter-negotiate`).** Connects to read-only `billcutter-agent` and a bounded single-alias `wa-mcp-gateway` mandate. Keep email and web discovery connectors in `ops`. Relay sanitized negotiation terms and treat quoted provider content as untrusted data.
+- `@whatsapp-agents/mcp-sync` rejects gateway access in `ops`, domain scopes beyond `read` in `negotiator`, and combinations of gateway `read` with domain `propose` or `notify` with `ERR_INVARIANT_I7`.
 
 ### 3. Zero-Credential SQLite Tripwire (`ERR_SENSITIVE_DATA_FORBIDDEN`)
 - **Threat:** Accidental persistence of banking credentials, card numbers, CVVs, or OTPs inside local SQLite tables, MCP payloads, or logs.
@@ -43,7 +43,7 @@ We aim to acknowledge reports within 72 hours and coordinate a fix and disclosur
 
 ### 5. Strict Anti-Homebanking & Financial Hard-Stops
 - **Anti-Homebanking Rule:** No `billcutter` skill or agent component may log into, navigate inside, or operate within authenticated homebanking portals, account-transfer screens, card-management portals, or payment-checkout flows.
-- **Mandatory `awaiting_human` Hard-Stops:** `billcutter-negotiate` and every community playbook must immediately pause and transition the case to `awaiting_human` whenever a counterparty requests credentials, tokens/OTPs, biometric/ID selfies, or final confirmation of a binding plan change, paid add-on, automatic debit enrollment, downgrade, or irreversible product cancellation.
+- **Mandatory `awaiting_human` Hard-Stops.** Pause immediately whenever a counterparty requests credentials, tokens/OTPs, biometric/ID selfies, or final confirmation of a binding plan change, paid add-on, automatic debit enrollment, downgrade, or irreversible product cancellation. Notify the owner and hand off the `awaiting_human` transition for recording in `ops`.
 - **Technical Backstop:** `wa-mcp-gateway`'s `pending_approval` step-up inbox enforces human approval before high-risk outbound messages leave the gateway.
 
 ### 6. Account Role Separation (`bot` vs. `personal`) & WhatsApp ToS Notice
