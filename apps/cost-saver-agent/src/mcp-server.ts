@@ -316,7 +316,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_savings_summary',
     title: 'Savings Summary',
     description:
-      'Aggregate verified monthly and annualized savings, estimated open savings, profile/case counts, and per-currency breakdown.',
+      'Report verified monthly savings, 12-month run rates, estimated open savings, and profile/case counts. Top-level amounts are null when the breakdown contains multiple currencies.',
     requiredScope: 'read',
     inputSchema: SavingsSummaryInputSchema,
     outputSchema: SavingsSummarySchema,
@@ -448,7 +448,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_verification_record',
     title: 'Record Bill Verification Result',
     description:
-      'Record observed amount from the next billing statement. Marks savings verified when observed <= expected, or opens a linked billing_claim follow-up case on overcharge.',
+      'Record observed amount from the next billing statement in the linked profile currency. Marks savings verified when observed <= expected, or opens a linked billing_claim follow-up case on overcharge.',
     requiredScope: 'propose',
     inputSchema: VerificationRecordInputSchema,
     outputSchema: VerificationRecordOutputSchema,
