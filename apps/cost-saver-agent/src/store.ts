@@ -762,7 +762,8 @@ function makeOpaqueId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 }
 
-const LATEST_VERIFICATION_ORDER = 'expected_check_date DESC, checked_at DESC, id DESC';
+// Use the immutable ID for same-day imports so writing a result cannot reorder them.
+const LATEST_VERIFICATION_ORDER = 'expected_check_date DESC, id DESC';
 const SUCCESSFUL_VERIFICATION = "status = 'verified' AND observed_amount_minor <= expected_amount_minor";
 
 export function createBillcutterStore(

@@ -525,7 +525,7 @@ describe('BillcutterStore', () => {
         VALUES (?, ?, ?, 450000, ?, 'verified', ?)`);
       insertImported.run('z-imported-earlier', legacy.id, '2000-01-01', null, newerCheck);
       expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
-      insertImported.run('z-imported-failed', legacy.id, verification.expectedCheckDate, 550_000, newerCheck);
+      insertImported.run('z-imported-failed', legacy.id, verification.expectedCheckDate, 550_000, recorded.verification.checkedAt);
       insertImported.run('a-imported-passed', legacy.id, verification.expectedCheckDate, 440_000, newerCheck);
       expect(store.getSavingsSummary().verifiedCaseCount).toBe(0);
       const setImportedAmount = store.db.prepare('UPDATE bill_verifications SET observed_amount_minor = ? WHERE id = ?');
@@ -542,24 +542,39 @@ describe('BillcutterStore', () => {
     }
   });
 
-  it.each([440_000, 500_000])('keeps an old imported bill outcome from changing the latest result (%i)', (observedAmountMinor) => {
-    const store = openBillcutterStore({ dbPath: ':memory:' });
+  it.each([
+    { oldDate: '2026-06-01', observedAmountMinor: 440_000 },
+    { oldDate: '2026-06-01', observedAmountMinor: 500_000 },
+    { oldDate: '2026-07-01', observedAmountMinor: 440_000 },
+    { oldDate: '2026-07-01', observedAmountMinor: 500_000 },
+  ])('keeps an old imported bill from changing the latest result ($oldDate, $observedAmountMinor)', ({
+    oldDate, observedAmountMinor,
+  }) => {
+    let clock = Date.parse('2026-07-04T12:00:00.000Z');
+    const store = openBillcutterStore({ dbPath: ':memory:', nowMs: () => clock });
     try {
       const { profile } = store.upsertProfile(comparisonProfileInput);
-      const { savingsCase, verification } = store.upsertCase({
-        ...comparisonCaseInput, ...comparison, profileId: profile.id, expectedCheckDate: '2026-06-01',
+      const { savingsCase } = store.upsertCase({
+        ...comparisonCaseInput, status: 'planned', profileId: profile.id,
       });
-      if (verification === null) throw new Error('Expected a bill verification');
-      store.db.prepare(`INSERT INTO bill_verifications
-        (id, case_id, expected_check_date, expected_amount_minor)
-        VALUES ('latest-import', ?, '2026-07-01', 450000)`).run(savingsCase.id);
-      const latest = store.recordBillVerification({ verificationId: 'latest-import', observedAmountMinor: 450_000 });
-      const old = store.recordBillVerification({ verificationId: verification.id, observedAmountMinor });
-      expect(old.verification.status).toBe(observedAmountMinor > 450_000 ? 'discrepancy_opened' : 'verified');
+      const insertVerification = store.db.prepare(`INSERT INTO bill_verifications
+        (id, case_id, expected_check_date, expected_amount_minor, comparison_amount_minor, comparison_evidence_untrusted)
+        VALUES (?, ?, ?, 450000, ?, ?)`);
+      insertVerification.run('a-old-import', savingsCase.id, oldDate, comparison.comparisonAmountMinor, comparison.comparisonEvidence);
+      insertVerification.run('z-latest-import', savingsCase.id, '2026-07-01', null, null);
+      const oldOvercharge = observedAmountMinor > 450_000;
+      const latest = store.recordBillVerification({
+        verificationId: 'z-latest-import', observedAmountMinor: oldOvercharge ? 450_000 : 500_000,
+      });
+
+      clock += 60_000;
+      const old = store.recordBillVerification({ verificationId: 'a-old-import', observedAmountMinor });
+      expect(old.verification.status).toBe(oldOvercharge ? 'discrepancy_opened' : 'verified');
+      expect(old.verification.checkedAt).toBe(new Date(clock).toISOString());
       expect(old.parentCase).toEqual(latest.parentCase);
       expect(old.savingsEvent).toBeNull();
       expect(store.listSavingsEvents()).toEqual([]);
-      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(oldOvercharge ? 1 : 0);
     } finally {
       store.close();
     }

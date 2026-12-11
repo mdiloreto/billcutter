@@ -32,7 +32,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
   - `billcutter_profile_list` — inspect the tracked service baseline and renewal schedule.
   - `billcutter_savings_summary` — check verified savings and estimates by currency. Historical amounts that cannot be reconciled with a documented comparison and verified charge appear under `legacyByCurrency`.
 - **Write (`propose` scope)**:
-  - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. The tool compares the observed and promised amounts and marks the case verified when the bill conforms. Use optional `settledClaim` only with confirmed resolution of its linked billing claim.
+  - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. A conforming bill marks the case verified when recorded against its latest verification. Use optional `settledClaim` only with confirmed resolution of its linked billing claim.
   - `billcutter_case_upsert` — enrich the returned claim by its `id`. Create a manual claim only when the evidence shows a discrepancy the amount comparison cannot detect.
   - `billcutter_profile_upsert` — update the verified recurring tax-inclusive monthly fee and expiry date when confirmed.
 
