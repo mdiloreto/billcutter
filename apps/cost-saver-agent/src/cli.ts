@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import {
   AgentSdkError,
   assertLoopbackBindHost,
@@ -14,6 +15,7 @@ import {
   type DomainMcpScope,
   type DomainMcpTokenConfig,
 } from '@whatsapp-agents/sdk';
+import { isOutlookFolderId, readOutlookMessages, type OutlookDiscoveryOptions } from './outlook-discovery.js';
 import { createBillcutterAgent, type BillcutterAgentOptions } from './runtime.js';
 import {
   createBillcutterNotificationSinks,
@@ -23,23 +25,30 @@ import {
   dispatchConfiguredDigest,
   type BillcutterWhatsAppSinkConfig,
 } from './scheduler.js';
-import { openBillcutterStore } from './store.js';
+import { isValidIsoDate, openBillcutterStore } from './store.js';
 
 export const DEFAULT_BILLCUTTER_PORT = 8796;
 export const DEFAULT_BILLCUTTER_DB_PATH = './data/billcutter.sqlite';
 
-export interface ParsedCliArgs {
+interface ParsedLedgerArgs {
   readonly command: 'help' | 'serve' | 'digest';
   readonly checkExpiries: boolean;
   readonly providerSlug?: string;
   readonly asOfDate?: string;
 }
 
+export type ParsedCliArgs = ParsedLedgerArgs | {
+  readonly command: 'outlook';
+  readonly checkExpiries: false;
+  readonly outlook: OutlookDiscoveryOptions;
+};
+
 export function formatCliHelp(): string {
   return [
     'Usage:',
     '  billcutter-cli serve',
     '  billcutter-cli digest [--check-expiries] [--provider <slug>] [--as-of <YYYY-MM-DD>]',
+    '  billcutter-cli outlook --folder <Graph folder ID> --since <YYYY-MM-DD> [--limit <n>]',
     '  billcutter-cli --help',
     '',
     'Environment variables:',
@@ -52,6 +61,7 @@ export function formatCliHelp(): string {
     '  BILLCUTTER_READ_TOKEN(_FILE)         Bearer token for read scope',
     '  BILLCUTTER_PROPOSE_TOKEN(_FILE)      Bearer token for read+propose scopes',
     '  BILLCUTTER_NOTIFY_TOKEN(_FILE)       Bearer token for read+notify scopes',
+    '  BILLCUTTER_OUTLOOK_TOKEN(_FILE)      Externally issued Microsoft Graph mail access token',
     '  BILLCUTTER_ICS_PATH                  Optional RFC 5545 .ics export file path',
     '  WA_GATEWAY_URL                       Optional WhatsApp gateway MCP endpoint URL',
     '  WA_REACTIVE_TOKEN(_FILE)             Optional WhatsApp reactive gateway token',
@@ -64,6 +74,30 @@ export function formatCliHelp(): string {
     '  BILLCUTTER_ALLOWED_PARTICIPANT_ALIAS_IDS      Comma-separated owner participant alias IDs for WA commands',
     '  BILLCUTTER_PULL_ALIAS_IDS            Optional comma-separated chat alias IDs for WA command pull loop',
   ].join('\n');
+}
+
+function parseOutlookArgs(args: readonly string[]): OutlookDiscoveryOptions {
+  let values: { folder?: string; since?: string; limit?: string };
+  try {
+    ({ values } = parseArgs({
+      args: [...args],
+      options: { folder: { type: 'string' }, since: { type: 'string' }, limit: { type: 'string' } },
+    }));
+  } catch {
+    throw new AgentSdkError('ERR_VALIDATION', 'Expected Outlook options --folder, --since, and optional --limit.');
+  }
+
+  if (values.folder === undefined || !isOutlookFolderId(values.folder)) {
+    throw new AgentSdkError('ERR_VALIDATION', '--folder requires a Microsoft Graph mail folder ID.');
+  }
+  if (values.since === undefined || !isValidIsoDate(values.since)) {
+    throw new AgentSdkError('ERR_VALIDATION', '--since requires a valid YYYY-MM-DD date.');
+  }
+  const limit = values.limit === undefined ? 25 : Number(values.limit);
+  if ((values.limit !== undefined && !/^\d+$/.test(values.limit)) || limit < 1 || limit > 100) {
+    throw new AgentSdkError('ERR_VALIDATION', '--limit must be an integer between 1 and 100.');
+  }
+  return { folder: values.folder, since: values.since, limit };
 }
 
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
@@ -81,6 +115,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       return { command: 'help', checkExpiries: false };
     }
     return { command: 'serve', checkExpiries: false };
+  }
+
+  if (first === 'outlook') {
+    if (argv.includes('--help') || argv.includes('-h')) {
+      return { command: 'help', checkExpiries: false };
+    }
+    return { command: 'outlook', checkExpiries: false, outlook: parseOutlookArgs(argv.slice(1)) };
   }
 
   if (first === 'digest') {
@@ -124,7 +165,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
   throw new AgentSdkError(
     'ERR_VALIDATION',
-    `Unknown command '${first ?? ''}'. Expected 'serve', 'digest', or '--help'.`,
+    `Unknown command '${first ?? ''}'. Expected 'serve', 'digest', 'outlook', or '--help'.`,
   );
 }
 
@@ -360,7 +401,7 @@ export function resolveServeOptionsFromEnv(
 }
 
 export async function runDigestOneshot(
-  parsed: ParsedCliArgs,
+  parsed: ParsedLedgerArgs,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<void> {
   const dbPath = readEnvTrimmed(env, 'BILLCUTTER_DB_PATH') ?? DEFAULT_BILLCUTTER_DB_PATH;
@@ -438,6 +479,18 @@ export async function runCli(
   if (parsed.command === 'help') {
     process.stdout.write(`${formatCliHelp()}\n`);
     return CLI_EXIT_OK;
+  }
+
+  if (parsed.command === 'outlook') {
+    try {
+      const messages = await readOutlookMessages(parsed.outlook, env);
+      process.stdout.write(`${JSON.stringify(messages)}\n`);
+      return CLI_EXIT_OK;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Microsoft Graph request failed.';
+      process.stderr.write(`Billcutter Outlook discovery failed: ${message}\n`);
+      return 1;
+    }
   }
 
   if (parsed.command === 'digest') {

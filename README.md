@@ -30,7 +30,7 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 
 `billcutter` closes the full accountability loop across recurring bills and promotions:
 
-1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 scoped read-only `gwscli`/IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
+1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 scoped read-only `gwscli`, Outlook CLI, or IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
 2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Navigate WhatsApp Business Menus, answer queue keep-alives within a bounded mandate, and pivot to `web_chat`, `formal_email`, or `phone_human` if the bot cannot escalate. Capture the written terms and `<CASE_NUMBER>` and hand sanitized case updates to the owner for recording in a separate `ops` session.
 3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Compare the next invoice with the promised tax-inclusive amount and written terms. Recording an overcharge opens a linked `planned` `billing_claim`. For a terms mismatch without an overcharge, the verification stays pending for review in `ops`.
 4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** The local SQLite scheduler reads the profile's `discountExpiresOn` and sends idempotent renewal alerts using the configured lead time (15 days by default). It also sends overdue next-bill verification alerts and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
@@ -104,6 +104,22 @@ Verify liveness on loopback from another terminal:
 ```bash
 curl -fsS http://127.0.0.1:8796/healthz
 ```
+
+### Read a dedicated Outlook billing folder locally
+
+Use an access token from a Microsoft Graph application you authorize for the mailbox with delegated [`Mail.Read`](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread). The application must support personal Microsoft accounts for Outlook.com or Hotmail. Token acquisition and renewal happen in that application. The CLI limits reads to the selected folder, while the Graph grant covers the mailbox.
+
+Use [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/en-us/graph/api/user-list-mailfolders?view=graph-rest-1.0) to find top-level folder IDs in the same account. For a nested billing folder, use [`GET /me/mailFolders/{parent-id}/childFolders?$select=id,displayName`](https://learn.microsoft.com/graph/api/mailfolder-list-childfolders). After building the CLI, point it at an owner-only file containing the access token and pass the folder ID.
+
+```bash
+BILLCUTTER_OUTLOOK_TOKEN_FILE="$HOME/.config/billcutter/outlook-token" \
+  node apps/cost-saver-agent/dist/cli.js outlook \
+    --folder "$OUTLOOK_BILLING_FOLDER_ID" --since 2026-12-01 --limit 25
+```
+
+The command prints JSON with up to 25 messages by default (maximum 100), ordered by receipt date from midnight UTC on `--since`. It reads the selected folder without recursing into subfolders. Additions and moves can change the results between pages. `hasMore` indicates the result reached the selected limit and more messages may be available. A failed request exits with an error and emits no partial JSON. `BILLCUTTER_OUTLOOK_TOKEN` is also accepted in a trusted process environment. The token file takes precedence.
+
+Message bodies may contain inert HTML and private data. Keep any saved output in a private directory outside the checkout. Use the records as untrusted evidence in the `ops` discovery workflow. The command leaves attachments and ledger updates to that workflow. Graph's [`hasAttachments`](https://learn.microsoft.com/en-us/graph/api/resources/message?view=graph-rest-1.0#properties) flag covers regular attachments only.
 
 ---
 
