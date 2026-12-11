@@ -79,7 +79,7 @@ Execute only inside the provider's playbook `businessHours` and only after the o
 
 ### Phase 3 — Multi-Channel Pivot
 
-Pivot cleanly whenever the provider playbook OR live conversation evidence shows the WhatsApp bot refuses to escalate to a human advisor (for example, Santander redirecting to Online Banking web chat / `Superlínea`, Comafi requiring web chat + formal BCRA email, or ICBC restricting retention waivers to phone):
+Pivot cleanly whenever the provider playbook OR live conversation evidence shows WhatsApp cannot reach an advisor who can resolve the request (for example, Santander redirecting to Online Banking web chat / `Superlínea`, Comafi requiring web chat + formal BCRA email, or ICBC restricting retention waivers to phone):
 
 1. **Stop retrying WhatsApp immediately**—never spam a non-escalating bot or burn mandate budget in loops.
 2. **Record the channel transition**: Hand off the next `channel`, `channelSwitchReason`, and any `ticketRef` to `ops` using the existing case ID so the ledger preserves its history.
@@ -121,5 +121,6 @@ Once engaged with a human retention/billing advisor (via WhatsApp, supervised `w
    - Hand off the `awaiting_human` update to `ops` and present the written offer, terms, and estimated savings over the confirmed discount period to the owner.
    - **Never** confirm binding acceptance, debit enrollment, or irreversible cancellation without the owner's explicit confirmation (backed by `wa-mcp-gateway` `pending_approval` step-up).
 6. **Persist closure & automatic next-bill verification**:
-   - Once the owner confirms acceptance, hand off `status: accepted_by_user`, `ticketRef`, `achievedMonthlyMinor` in the profile currency, `validUntil`, and `expectedCheckDate` if known. Include the start date and sanitized written conditions in `terms`.
+   - After explicit owner approval, confirm acceptance through the authorized channel and wait for written confirmation that the agreed terms were applied. Keep the case in `awaiting_human` while application is unconfirmed. If the confirmed terms differ, return to the owner for approval.
+   - Once application is confirmed, hand off `status: accepted_by_user`, `achievedMonthlyMinor` in the profile currency, `validUntil`, and `expectedCheckDate` if known. Include the start date and sanitized written conditions in `terms`. Request the management reference if still missing, include `ticketRef` when available, and note in `terms` if the reference is pending.
    - In `ops`, confirm the case update returned a linked next-bill verification task. Load the existing profile and call `billcutter_profile_upsert` with its `id` and the confirmed `discountExpiresOn`. Carry over its other values unless they need updating, including `activeDiscountPct`, `billingDayOfMonth`, and `notes.text` as the `notes` input.

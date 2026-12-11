@@ -53,9 +53,9 @@ Covers account/package maintenance fee waiver and tier-review negotiations with 
 
 ## Written-Terms Checklist
 
-Before escalating an offer or phone handoff to the owner, capture in writing and record via `billcutter_case_upsert`:
+Before presenting an offer for approval, capture the terms in writing for the `ops` handoff. For a phone handoff without an offer, share the details collected so far:
 
-- [ ] Written claim / ticket / case number (`<CASE_NUMBER>`)
+- [ ] Written claim / ticket / case number (`<CASE_NUMBER>`), if available. Record that it is pending if the channel has not issued one.
 - [ ] Exact final monthly maintenance fee **including taxes** (current vs proposed offer)
 - [ ] Exact waiver percentage, duration (months), and start/end dates
 - [ ] Explicit list of qualifying conditions (spend, balance, autopay, or confirmation of unconditional waiver without extra paid products)
@@ -72,5 +72,5 @@ Before escalating an offer or phone handoff to the owner, capture in writing and
 ## Fallback Channels
 
 - Official WhatsApp Business channel: `<OFFICIAL_VERIFIED_CHANNEL>` (mandatory verified green checkmark).
-- Official phone support (`Superlínea`): `<OFFICIAL_SUPERLINEA_PHONE>` (hand off to the owner with the written `<CASE_NUMBER>`, current tax-inclusive fee, and target waiver script when chat cannot apply retention).
+- Official phone support (`Superlínea`): `<OFFICIAL_SUPERLINEA_PHONE>` (hand off to the owner with the written `<CASE_NUMBER>` if available, current tax-inclusive fee, and target waiver script when chat cannot apply retention).
 - Official branch / executive advisor channel: human-only fallback for formal written downgrade or closure requests.
