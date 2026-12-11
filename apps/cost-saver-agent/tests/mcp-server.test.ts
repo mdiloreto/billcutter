@@ -622,8 +622,9 @@ describe('Billcutter Domain MCP server', () => {
     });
     const { savingsCase } = store.upsertCase({
       id: 'evidence-case', profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
-      channel: 'web_chat', status: 'verified', validUntil: '2026-06-30',
+      channel: 'web_chat', status: 'accepted_by_user', achievedMonthlyMinor: 500, validUntil: '2026-06-30',
     });
+    store.recordBillVerification({ caseId: savingsCase.id, observedAmountMinor: 500, currency: profile.currency });
     for (const [periodStart, periodEnd] of [['2026-04-01', '2026-04-30'], ['2026-05-01', '2026-05-31']] as const) {
       store.recordSavingsEvidence({
         caseId: savingsCase.id, currency: profile.currency, periodStart, periodEnd,
