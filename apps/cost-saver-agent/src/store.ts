@@ -947,23 +947,23 @@ export function createBillcutterStore(
         }
 
         if (existing !== null) {
+          const currencyChanged = currency !== existing.currency.trim().toUpperCase();
+          const providerChanged = providerSlug !== existing.providerSlug;
           // Verification rows use the currency of their linked profile.
-          if (
-            currency !== existing.currency.trim().toUpperCase() &&
-            stmtFindVerificationByProfile.get(existing.id) !== undefined
-          ) {
+          if (currencyChanged && stmtFindVerificationByProfile.get(existing.id) !== undefined) {
             throw new AgentSdkError(
               'ERR_VALIDATION',
               'Cannot change the currency of a service profile with bill verifications',
             );
           }
           if (
-            providerSlug !== existing.providerSlug &&
+            (currencyChanged || providerChanged) &&
             stmtFindCaseByProfile.get(existing.id) !== undefined
           ) {
+            const field = providerChanged ? 'provider' : 'currency';
             throw new AgentSdkError(
               'ERR_VALIDATION',
-              'Cannot change the provider of a service profile with linked cases',
+              `Cannot change the ${field} of a service profile with linked cases`,
             );
           }
           stmtUpdateProfile.run(
@@ -1196,7 +1196,8 @@ export function createBillcutterStore(
         const existingVerification = existingVerificationRaw === undefined
           ? null
           : mapVerificationRow(existingVerificationRaw);
-        const profileId = input.profileId !== undefined ? input.profileId : (existing?.profileId ?? null);
+        const previousProfileId = existing?.profileId ?? null;
+        const profileId = input.profileId !== undefined ? input.profileId : previousProfileId;
         const linkedProfile = profileId !== null ? getProfileById(profileId) : null;
         if (profileId !== null && linkedProfile === null) {
           throw new AgentSdkError('ERR_NOT_FOUND', `Service profile '${profileId}' not found`);
@@ -1211,7 +1212,7 @@ export function createBillcutterStore(
         );
         if (existing !== null && profileChanged && attributionLocked) {
           const previousProfile =
-            existingVerification !== null && existing.profileId !== null ? getProfileById(existing.profileId) : null;
+            existingVerification !== null && previousProfileId !== null ? getProfileById(previousProfileId) : null;
           if (
             existingVerification !== null &&
             previousProfile?.currency.trim().toUpperCase() !== linkedProfile?.currency.trim().toUpperCase()
@@ -1250,10 +1251,16 @@ export function createBillcutterStore(
           throw new AgentSdkError('ERR_VALIDATION', CASE_PROFILE_PROVIDER_MISMATCH);
         }
         if (
-          existing !== null && existing.profileId !== null && providerChanged &&
+          previousProfileId !== null && providerChanged &&
           (input.profileId === undefined || linkedProfile === null)
         ) {
           throw new AgentSdkError('ERR_VALIDATION', 'Changing a linked case provider requires the matching service profile');
+        }
+        if (
+          linkedProfile === null && previousProfileId !== null &&
+          getProfileById(previousProfileId)?.providerSlug !== existing?.providerSlug
+        ) {
+          throw new AgentSdkError('ERR_VALIDATION', CASE_PROFILE_PROVIDER_MISMATCH);
         }
         const shouldEnsureVerification =
           status === 'accepted_by_user' || status === 'verifying_bill';
@@ -1273,17 +1280,18 @@ export function createBillcutterStore(
           }
         }
 
-        const ticketRef = input.ticketRef !== undefined ? input.ticketRef : (existing?.ticketRef ?? null);
+        const previousOffer = profileChanged || providerChanged ? null : existing;
+        const ticketRef = input.ticketRef !== undefined ? input.ticketRef : (previousOffer?.ticketRef ?? null);
         const targetMinPct =
           input.targetMinPct !== undefined ? input.targetMinPct : (existing?.targetMinPct ?? null);
         const achievedPct =
-          input.achievedPct !== undefined ? input.achievedPct : (existing?.achievedPct ?? null);
+          input.achievedPct !== undefined ? input.achievedPct : (previousOffer?.achievedPct ?? null);
         const achievedMonthlyMinor =
           input.achievedMonthlyMinor !== undefined
             ? input.achievedMonthlyMinor
-            : (existing?.achievedMonthlyMinor ?? null);
+            : (previousOffer?.achievedMonthlyMinor ?? null);
         const effectiveValidUntil =
-          input.validUntil !== undefined ? input.validUntil : (existing?.validUntil ?? null);
+          input.validUntil !== undefined ? input.validUntil : (previousOffer?.validUntil ?? null);
         const terms = input.terms ?? existing?.terms.text ?? '';
 
         let promisedAmountMinor: number | null = null;
@@ -1297,7 +1305,7 @@ export function createBillcutterStore(
 
         const estimateBaseline =
           existingVerification?.comparisonAmountMinor ?? comparisonAmount ?? linkedProfile?.currentMonthlyMinor;
-        let estimatedMonthlySavingsMinor = existing?.estimatedMonthlySavingsMinor ?? 0;
+        let estimatedMonthlySavingsMinor = previousOffer?.estimatedMonthlySavingsMinor ?? 0;
         if (input.estimatedMonthlySavingsMinor !== undefined) {
           estimatedMonthlySavingsMinor = Math.max(0, Math.trunc(input.estimatedMonthlySavingsMinor));
         } else if (!providerMismatch && estimateBaseline !== undefined && promisedAmountMinor !== null) {
@@ -1717,7 +1725,10 @@ export function createBillcutterStore(
         .prepare(
           `SELECT COUNT(*) AS cnt FROM cases c
            LEFT JOIN service_profiles p ON p.id = c.profile_id
-           WHERE c.status = 'verified' AND (c.profile_id IS NULL OR c.provider_slug = p.provider_slug)`,
+           WHERE c.status = 'verified' AND (c.profile_id IS NULL OR c.provider_slug = p.provider_slug)
+             AND NOT EXISTS (
+               SELECT 1 FROM savings_events e WHERE e.case_id = c.id AND e.provider_slug <> c.provider_slug
+             )`,
         )
         .get() as Record<string, unknown>;
       const pendingVerRow = db

@@ -328,6 +328,9 @@ describe('BillcutterStore', () => {
       expect(() => store.upsertProfile({
         ...comparisonProfileInput, id: profile.id, providerSlug: 'other-isp',
       })).toThrow('Cannot change the provider of a service profile with linked cases');
+      expect(() => store.upsertProfile({
+        ...comparisonProfileInput, id: profile.id, currency: 'USD',
+      })).toThrow('Cannot change the currency of a service profile with linked cases');
       expect(() => store.upsertCase({ ...update, providerSlug: 'other-isp' })).toThrow(mismatch);
       expect(() => store.upsertCase({ ...update, profileId: target.id })).toThrow(mismatch);
       expect(() => store.upsertCase({ ...update, providerSlug: 'other-isp', profileId: null }))
@@ -360,6 +363,54 @@ describe('BillcutterStore', () => {
       expect(() => store.upsertCase({ ...archiveUpdate, profileId: null })).toThrow(cannotMoveCase);
       expect(store.upsertCase({ ...archiveUpdate, terms: 'Archived without a promise' }).savingsCase)
         .toMatchObject({ status: 'closed', profileId: target.id, providerSlug: target.providerSlug });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('uses the new offer fields when a planned case moves to a different currency', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const target = store.upsertProfile({
+        ...comparisonProfileInput, providerSlug: 'other-isp', currency: 'USD',
+        baselineMonthlyMinor: 10_000, currentMonthlyMinor: 9_500,
+      }).profile;
+      const planned = {
+        ...comparisonCaseInput, profileId: profile.id, status: 'offer_received',
+        achievedPct: 15, ticketRef: 'OLD-OFFER', validUntil: '2026-12-20',
+        targetMinPct: 25, terms: 'Compare renewal options for the office',
+        estimatedMonthlySavingsMinor: 110_000,
+      } as const;
+      const retarget = {
+        kind: planned.kind, channel: planned.channel, providerSlug: target.providerSlug, profileId: target.id,
+      };
+
+      const formerOffer = store.upsertCase({ ...planned, id: 'former-offer' }).savingsCase;
+      expect(store.upsertCase({ ...retarget, id: formerOffer.id }).savingsCase).toMatchObject({
+        providerSlug: target.providerSlug, profileId: target.id,
+        achievedMonthlyMinor: null, achievedPct: null, ticketRef: null, validUntil: null,
+        estimatedMonthlySavingsMinor: 0, targetMinPct: planned.targetMinPct, terms: formerOffer.terms,
+      });
+      const estimateOnly = store.upsertCase({
+        ...planned, id: 'former-estimate', achievedMonthlyMinor: null, achievedPct: null,
+      }).savingsCase;
+      expect(store.upsertCase({ ...retarget, id: estimateOnly.id }).savingsCase.estimatedMonthlySavingsMinor).toBe(0);
+      expect(store.getSavingsSummary()).toMatchObject({
+        estimatedOpenMonthlySavingsMinor: 0,
+        byCurrency: [{ currency: 'USD', estimatedOpenMonthlySavingsMinor: 0 }],
+      });
+
+      const newOffer = store.upsertCase({ ...planned, id: 'new-offer' }).savingsCase;
+      const newTerms = { achievedPct: 40, ticketRef: 'NEW-OFFER', validUntil: '2027-01-15' };
+      const moved = store.upsertCase({ ...retarget, ...newTerms, id: newOffer.id });
+      expect(moved.savingsCase).toMatchObject({
+        ...newTerms, achievedMonthlyMinor: null, estimatedMonthlySavingsMinor: 3_500,
+      });
+      expect(store.getSavingsSummary()).toMatchObject({
+        estimatedOpenMonthlySavingsMinor: 3_500,
+        byCurrency: [{ currency: 'USD', estimatedOpenMonthlySavingsMinor: 3_500 }],
+      });
     } finally {
       store.close();
     }
@@ -744,6 +795,13 @@ describe('BillcutterStore', () => {
       expect(() => store.upsertCase({
         ...comparisonCaseInput, id: open.id, providerSlug: 'unrelated-isp',
       })).toThrow(mismatch);
+      for (const status of ['planned', 'accepted_by_user', 'verified'] as const) {
+        expect(() => store.upsertCase({
+          id: open.id, kind: open.kind, channel: open.channel,
+          providerSlug: 'unrelated-isp', profileId: null, status,
+        })).toThrow(mismatch);
+      }
+      expect(store.listVerifications({ caseId: open.id })).toEqual([]);
       expect(store.listCases({ kind: 'billing_claim' })).toEqual([]);
       expect(store.listCases({ openOnly: true })).toContainEqual({
         ...open, providerSlug: 'unrelated-isp',
@@ -807,6 +865,7 @@ describe('BillcutterStore', () => {
       const input = { caseId: savingsCase.id, observedAmountMinor: 500_000 };
       const recorded = store.recordBillVerification(input);
       expect(recorded.savingsEvent).toMatchObject({ monthlySavingsMinor: 60_000, currency: 'ARS' });
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
 
       store.db.prepare('UPDATE savings_events SET monthly_savings_minor = ?, currency = ?, provider_slug = ?')
         .run(amount, currency, providerSlug);
@@ -816,6 +875,7 @@ describe('BillcutterStore', () => {
         savingsEvent: null,
       });
       expect(store.getSavingsSummary()).toMatchObject({
+        verifiedCaseCount: providerSlug === profile.providerSlug ? 1 : 0,
         verifiedMonthlySavingsMinor: 0,
         byCurrency: [],
         legacyByCurrency: [{ currency, monthlySavingsMinor: amount, eventCount: 1 }],
