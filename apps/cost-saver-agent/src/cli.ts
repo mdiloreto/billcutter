@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
   AgentSdkError,
@@ -507,10 +507,20 @@ export async function runCli(
   }
 }
 
-if (
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-) {
+function matchesCliEntryPoint(): boolean {
+  const entryPoint = process.argv[1];
+  if (entryPoint === undefined) return false;
+  if (import.meta.url === pathToFileURL(entryPoint).href) return true;
+
+  try {
+    // npm may launch through a symlink.
+    return import.meta.url === pathToFileURL(realpathSync(entryPoint)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (matchesCliEntryPoint()) {
   void runCli().then((code) => {
     process.exitCode = code;
   });
