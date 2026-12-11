@@ -30,7 +30,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
   - `billcutter_verification_list` — list pending, due, or overdue next-bill verification tasks linked to accepted cases.
   - `billcutter_case_list` — retrieve the accepted case's promised final tax-inclusive amount, waiver percentage, validity window, and `ticket_ref`/`gestionId`.
   - `billcutter_profile_list` — inspect the tracked service baseline and renewal schedule.
-  - `billcutter_savings_summary` — check verified savings and estimates by currency. Historical amounts that cannot be reconciled with a documented comparison and verified charge appear under `legacyByCurrency`.
+  - `billcutter_savings_summary` — check verified savings and estimates by currency. Historical events with inconsistent providers or without a matching documented comparison and verified charge appear under `legacyByCurrency`.
 - **Write (`propose` scope)**:
   - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. The tool returns the outcome from comparing the observed and promised amounts.
   - `billcutter_case_upsert` — enrich the returned claim by its `id`. Create a manual claim only when the evidence shows a discrepancy the amount comparison cannot detect.
@@ -46,6 +46,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
    - Promised final **tax-inclusive** monthly amount (or expected `$0` maintenance fee / cancelled product absence).
    - Expected discount percentage, bundle credits, validity start/end dates, and original written `ticket_ref` / `gestionId`.
    - Stored `comparisonAmountMinor` and `comparisonEvidence`, if captured at acceptance. Compare only the same service, currency, taxes, and full billing period.
+3. Verify against the exact linked service profile and its provider. Track competitor quotes as separate opportunities. Once a case is accepted or closed, use a new case for any other provider or service profile.
 
 ### Step 2 — Inspect the New Invoice or Statement (Tier 0 / Tier 1 / Tier 2)
 

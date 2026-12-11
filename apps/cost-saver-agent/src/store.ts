@@ -511,6 +511,7 @@ CREATE TABLE IF NOT EXISTS cases (
   estimated_monthly_savings_minor INTEGER NOT NULL DEFAULT 0 CHECK (estimated_monthly_savings_minor >= 0),
   valid_until TEXT,
   terms_untrusted TEXT NOT NULL DEFAULT '',
+  attribution_locked INTEGER NOT NULL DEFAULT 0 CHECK (attribution_locked IN (0, 1)),
   updated_at TEXT NOT NULL
 ) STRICT;
 
@@ -565,6 +566,12 @@ export function migrateBillcutterSchema(db: DatabaseSync): void {
     }
     if (hasColumn.get('comparison_evidence_untrusted') === undefined) {
       db.exec('ALTER TABLE bill_verifications ADD COLUMN comparison_evidence_untrusted TEXT');
+    }
+    if (db.prepare("SELECT 1 FROM pragma_table_info('cases') WHERE name = 'attribution_locked'").get() === undefined) {
+      db.exec('ALTER TABLE cases ADD COLUMN attribution_locked INTEGER NOT NULL DEFAULT 0 CHECK (attribution_locked IN (0, 1))');
+      const placeholders = [...ATTRIBUTION_LOCKED_STATUSES].map(() => '?').join(', ');
+      db.prepare(`UPDATE cases SET attribution_locked = 1 WHERE status IN (${placeholders})`)
+        .run(...ATTRIBUTION_LOCKED_STATUSES);
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -749,6 +756,9 @@ function makeOpaqueId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 }
 
+const ATTRIBUTION_LOCKED_STATUSES = new Set<CaseStatus>(['accepted_by_user', 'verifying_bill', 'verified', 'closed']);
+const CASE_PROFILE_PROVIDER_MISMATCH = 'Case and linked service profile must have the same provider';
+
 export function createBillcutterStore(
   agentStore: AgentStore,
   options?: BillcutterStoreOptions,
@@ -803,19 +813,20 @@ export function createBillcutterStore(
   );
 
   const stmtGetCaseById = db.prepare(`SELECT * FROM cases WHERE id = ?`);
+  const stmtFindCaseByProfile = db.prepare(`SELECT 1 FROM cases WHERE profile_id = ? LIMIT 1`);
   const stmtInsertCase = db.prepare(
     `INSERT INTO cases
        (id, profile_id, kind, provider_slug, channel, channel_history_json, status, ticket_ref,
         target_min_pct, achieved_pct, achieved_monthly_minor, estimated_monthly_savings_minor,
-        valid_until, terms_untrusted, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        valid_until, terms_untrusted, attribution_locked, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const stmtUpdateCase = db.prepare(
     `UPDATE cases
      SET profile_id = ?, kind = ?, provider_slug = ?, channel = ?, channel_history_json = ?,
          status = ?, ticket_ref = ?, target_min_pct = ?, achieved_pct = ?,
          achieved_monthly_minor = ?, estimated_monthly_savings_minor = ?, valid_until = ?,
-         terms_untrusted = ?, updated_at = ?
+         terms_untrusted = ?, attribution_locked = ?, updated_at = ?
      WHERE id = ?`,
   );
   const stmtUpdateCaseStatus = db.prepare(
@@ -944,6 +955,15 @@ export function createBillcutterStore(
             throw new AgentSdkError(
               'ERR_VALIDATION',
               'Cannot change the currency of a service profile with bill verifications',
+            );
+          }
+          if (
+            providerSlug !== existing.providerSlug &&
+            stmtFindCaseByProfile.get(existing.id) !== undefined
+          ) {
+            throw new AgentSdkError(
+              'ERR_VALIDATION',
+              'Cannot change the provider of a service profile with linked cases',
             );
           }
           stmtUpdateProfile.run(
@@ -1168,7 +1188,8 @@ export function createBillcutterStore(
       const todayLocal = formatLocalIsoDate(now, timezone);
 
       return agentStore.inTransaction(() => {
-        const existing = input.id !== undefined ? getCaseById(input.id) : null;
+        const existingRaw = input.id === undefined ? undefined : stmtGetCaseById.get(input.id);
+        const existing = existingRaw === undefined ? null : mapCaseRow(existingRaw);
         const existingVerificationRaw = existing === null
           ? undefined
           : stmtGetAnyVerificationByCase.get(existing.id);
@@ -1180,31 +1201,60 @@ export function createBillcutterStore(
         if (profileId !== null && linkedProfile === null) {
           throw new AgentSdkError('ERR_NOT_FOUND', `Service profile '${profileId}' not found`);
         }
-        if (
-          existing !== null &&
-          profileId !== existing.profileId &&
+        const profileChanged = existing !== null && profileId !== existing.profileId;
+        const providerChanged = existing !== null && providerSlug !== existing.providerSlug;
+        // Keep the lock through later status changes, even for imported cases without a task.
+        const attributionLocked = existing !== null && (
+          ATTRIBUTION_LOCKED_STATUSES.has(existing.status) ||
+          existingRaw?.attribution_locked === 1 ||
           existingVerification !== null
-        ) {
+        );
+        if (existing !== null && profileChanged && attributionLocked) {
           const previousProfile =
-            existing.profileId !== null ? getProfileById(existing.profileId) : null;
+            existingVerification !== null && existing.profileId !== null ? getProfileById(existing.profileId) : null;
           if (
-            previousProfile === null ||
-            previousProfile.currency.trim().toUpperCase() !== linkedProfile?.currency.trim().toUpperCase()
+            existingVerification !== null &&
+            previousProfile?.currency.trim().toUpperCase() !== linkedProfile?.currency.trim().toUpperCase()
           ) {
             throw new AgentSdkError(
               'ERR_VALIDATION',
               'A case with a bill verification can only move between profiles in the same currency',
             );
           }
-          if (existingVerification.comparisonAmountMinor !== null) {
+          if (existingVerification !== null && existingVerification.comparisonAmountMinor !== null) {
             throw new AgentSdkError(
               'ERR_VALIDATION',
               'A case with a recorded bill comparison cannot move to a different service profile',
             );
           }
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'A case cannot move to a different service profile after acceptance, closure, or bill verification',
+          );
+        }
+        if (providerChanged && attributionLocked) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'Cannot change the provider of a case after acceptance, closure, or bill verification',
+          );
         }
 
         const status: CaseStatus = input.status ?? existing?.status ?? 'planned';
+        const locksAttribution = ATTRIBUTION_LOCKED_STATUSES.has(status);
+        const providerMismatch = linkedProfile !== null && providerSlug !== linkedProfile.providerSlug;
+        if (
+          providerMismatch &&
+          (existing === null || profileChanged || providerChanged ||
+            (locksAttribution && status !== 'closed' && status !== existing.status))
+        ) {
+          throw new AgentSdkError('ERR_VALIDATION', CASE_PROFILE_PROVIDER_MISMATCH);
+        }
+        if (
+          existing !== null && existing.profileId !== null && providerChanged &&
+          (input.profileId === undefined || linkedProfile === null)
+        ) {
+          throw new AgentSdkError('ERR_VALIDATION', 'Changing a linked case provider requires the matching service profile');
+        }
         const shouldEnsureVerification =
           status === 'accepted_by_user' || status === 'verifying_bill';
         if (comparisonAmount !== undefined) {
@@ -1215,7 +1265,7 @@ export function createBillcutterStore(
             ) {
               throw new AgentSdkError('ERR_VALIDATION', 'Cannot change an existing bill comparison');
             }
-          } else if (!shouldEnsureVerification || linkedProfile === null) {
+          } else if (!shouldEnsureVerification || linkedProfile === null || providerMismatch) {
             throw new AgentSdkError(
               'ERR_VALIDATION',
               'A bill comparison can only be recorded when creating a verification for a linked profile',
@@ -1250,7 +1300,7 @@ export function createBillcutterStore(
         let estimatedMonthlySavingsMinor = existing?.estimatedMonthlySavingsMinor ?? 0;
         if (input.estimatedMonthlySavingsMinor !== undefined) {
           estimatedMonthlySavingsMinor = Math.max(0, Math.trunc(input.estimatedMonthlySavingsMinor));
-        } else if (estimateBaseline !== undefined && promisedAmountMinor !== null) {
+        } else if (!providerMismatch && estimateBaseline !== undefined && promisedAmountMinor !== null) {
           estimatedMonthlySavingsMinor = Math.max(0, estimateBaseline - promisedAmountMinor);
         }
 
@@ -1299,6 +1349,7 @@ export function createBillcutterStore(
             estimatedMonthlySavingsMinor,
             effectiveValidUntil,
             terms,
+            Number(attributionLocked || locksAttribution),
             nowIso,
             caseId,
           );
@@ -1320,17 +1371,17 @@ export function createBillcutterStore(
             estimatedMonthlySavingsMinor,
             effectiveValidUntil,
             terms,
+            Number(locksAttribution),
             nowIso,
           );
         }
 
-        // Atomically create a linked bill_verifications task whenever a case enters
-        // `accepted_by_user` (or `verifying_bill` without an existing verification).
+        // Metadata edits to misattributed legacy cases cannot schedule a new bill task.
         let verification: BillVerification | null = null;
         if (shouldEnsureVerification) {
           if (existingVerification !== null) {
             verification = existingVerification;
-          } else {
+          } else if (!providerMismatch) {
             const expectedCheckDate =
               input.expectedCheckDate ??
               computeNextBillingCheckDate(todayLocal, linkedProfile?.billingDayOfMonth ?? null);
@@ -1498,6 +1549,9 @@ export function createBillcutterStore(
             'Bill verification currency must match the linked profile currency',
           );
         }
+        if (parentCase.profileId !== null && linkedProfile?.providerSlug !== parentCase.providerSlug) {
+          throw new AgentSdkError('ERR_VALIDATION', CASE_PROFILE_PROVIDER_MISMATCH);
+        }
 
         const observed = Math.trunc(input.observedAmountMinor);
         const expected = verification.expectedAmountMinor;
@@ -1510,7 +1564,8 @@ export function createBillcutterStore(
         let savingsEvent =
           measuredSavingsMinor > 0 &&
           storedSavingsEvent?.monthlySavingsMinor === measuredSavingsMinor &&
-          storedSavingsEvent.currency === profileCurrency
+          storedSavingsEvent.currency === profileCurrency &&
+          storedSavingsEvent.providerSlug === parentCase.providerSlug
             ? storedSavingsEvent
             : null;
 
@@ -1570,6 +1625,7 @@ export function createBillcutterStore(
               overchargeMinor,
               parentCase.validUntil,
               termsParts.join(' '),
+              0,
               nowIso,
             );
             const loaded = getCaseById(followupId);
@@ -1658,7 +1714,11 @@ export function createBillcutterStore(
         )
         .get() as Record<string, unknown>;
       const verifiedCaseRow = db
-        .prepare("SELECT COUNT(*) AS cnt FROM cases WHERE status = 'verified'")
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM cases c
+           LEFT JOIN service_profiles p ON p.id = c.profile_id
+           WHERE c.status = 'verified' AND (c.profile_id IS NULL OR c.provider_slug = p.provider_slug)`,
+        )
         .get() as Record<string, unknown>;
       const pendingVerRow = db
         .prepare("SELECT COUNT(*) AS cnt FROM bill_verifications WHERE status = 'pending'")
@@ -1683,6 +1743,8 @@ export function createBillcutterStore(
                       AND savings_events.monthly_savings_minor > 0
                       AND v.comparison_amount_minor - v.observed_amount_minor = savings_events.monthly_savings_minor
                       AND UPPER(TRIM(p.currency)) = savings_events.currency
+                      AND c.provider_slug = p.provider_slug
+                      AND savings_events.provider_slug = c.provider_slug
                   ) AS matches_comparison
            FROM savings_events
            GROUP BY currency, matches_comparison
@@ -1697,6 +1759,7 @@ export function createBillcutterStore(
            FROM cases c
            LEFT JOIN service_profiles p ON p.id = c.profile_id
            WHERE c.status IN ('planned','in_progress','awaiting_human','offer_received','accepted_by_user','verifying_bill','disputed')
+             AND (c.profile_id IS NULL OR c.provider_slug = p.provider_slug)
            GROUP BY COALESCE(p.currency, 'USD')`,
         )
         .all() as Record<string, unknown>[];
