@@ -19,6 +19,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const RUN_TIMEOUT_MS = 120_000;
 const MAX_HEADER_CHARS = 1_024;
 const MAX_BODY_CHARS = 16_384;
+const DAY_MS = 86_400_000;
 
 const IdSchema = z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 const CompleteResponse = { omittedContent: z.never().optional(), error: z.never().optional() };
@@ -258,6 +259,10 @@ function isInScope(message: MessageMetadata, labelId: string, since: number, unt
   return message.labelIds.includes(labelId) && message.internalDate >= since && message.internalDate < until;
 }
 
+function gmailCalendarDate(time: number): string {
+  return new Date(time).toISOString().slice(0, 10).replaceAll('-', '/');
+}
+
 async function resolveMessages(
   run: RunGws,
   threads: ReadonlyMap<string, number | undefined>,
@@ -334,7 +339,11 @@ export async function readGmailMessages(options: GmailDiscoveryOptions, env: Env
     const run = createGwsRunner(binary, home, configHome, deadline);
     await verifyScopes(run);
     const labelId = await findLabel(run, options.label);
-    const query = `label:"${options.label}" after:${since / 1_000 - 1} before:${until / 1_000}`;
+    // Installed gwscli can miss matches for Unix-second filters. The padded dates
+    // select candidates, and internalDate enforces the exact UTC window per message.
+    const after = gmailCalendarDate(since - DAY_MS);
+    const before = gmailCalendarDate(until + DAY_MS);
+    const query = `label:"${options.label}" after:${after} before:${before}`;
     const threads = since < until ? await searchThreads(run, query) : new Map<string, number | undefined>();
     const matching = await resolveMessages(run, threads, labelId, since, until);
     const messages = [];

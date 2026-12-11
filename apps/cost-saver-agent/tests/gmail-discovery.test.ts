@@ -17,7 +17,7 @@ const AUTH = ['Granted the following scopes:', LABEL_SCOPE, MESSAGE_SCOPE].join(
 const IDENTITY_AUTH = `${AUTH}\n- ${SCOPE_PREFIX}userinfo.profile\n\nLogged in as billing@example.invalid\n{"name":"Synthetic User"}`;
 const LABELS = { labels: [{ labelId: LABEL_ID, name: LABEL, labelType: 'USER' }] };
 const PRIVATE_TEXT = 'SYNTHETIC PRIVATE CHILD DATA';
-const QUERY = `label:"${LABEL}" after:${LOWER / 1_000 - 1} before:${UPPER / 1_000}`;
+const QUERY = `label:"${LABEL}" after:2026/11/30 before:2026/12/12`;
 const SEARCH = ['gmail', 'search_threads', '--view', 'THREAD_VIEW_IDS_ONLY', '--query', QUERY, '--pageSize', '50'];
 
 interface FixtureReply {
@@ -117,6 +117,29 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform !== 'linux')('Billcutter Gmail discovery', () => {
+  it.each([
+    ['2027-01-01', '2026/12/31', '2027/01/02'],
+    ['2028-03-01', '2028/02/29', '2028/03/02'],
+  ])('pads the Gmail calendar search around %s without changing the UTC cutoff', async (since, after, before) => {
+    const output = captureOutput();
+    const cutoff = `${since}T07:11:12.000Z`;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(cutoff));
+    const test = fixture(reply(AUTH), reply(LABELS), reply({}), reply(AUTH));
+    expect(await runCli(['gmail', '--label', LABEL, '--since', since], test.env)).toBe(0);
+    expect(test.calls()[2]?.args).toContain(`label:"${LABEL}" after:${after} before:${before}`);
+    expect(output.stdout).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`"receivedBefore":"${cutoff}"`));
+  });
+
+  it('skips the search for a future UTC window', async () => {
+    const output = captureOutput();
+    const test = fixture(reply(AUTH), reply(LABELS), reply(AUTH));
+    expect(await runCli(['gmail', '--label', LABEL, '--since', '2026-12-12'], test.env)).toBe(0);
+    expect(test.calls().map(call => call.args)).toEqual([
+      ['auth', 'status'], ['gmail', 'list_labels'], ['auth', 'status'],
+    ]);
+    expect(output.stdout).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"matchedMessageCount":0'));
+  });
+
   it('resolves all pages before ordering metadata and verifies the exact message label and UTC window', async () => {
     const older = metadata('at-midnight', 'thread-1', LOWER);
     const newerB = metadata('id-b', 'thread-1', LOWER + 1);
