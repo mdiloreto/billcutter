@@ -31,9 +31,11 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 `billcutter` closes the full accountability loop across recurring bills and promotions:
 
 1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 scoped read-only `gwscli`, Outlook CLI, or IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
-2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Navigate WhatsApp Business Menus, answer queue keep-alives within a bounded mandate, and pivot to `web_chat`, `formal_email`, `phone_human`, or an owner-filed form if the bot cannot escalate. Capture the written terms and `<CASE_NUMBER>` and hand sanitized case updates to the owner for recording in a separate `ops` session.
+2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Navigate WhatsApp Business Menus, answer queue keep-alives within a bounded mandate, and pivot to `web_chat`, `formal_email`, or `phone_human` if the bot cannot escalate. Capture the written terms and `<CASE_NUMBER>` and hand sanitized case updates to the owner for recording in a separate `ops` session.
 3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Compare the next invoice with the promised tax-inclusive amount and written terms. Recording an overcharge opens a linked `planned` `billing_claim`. For a terms mismatch without an overcharge, the verification stays pending for review in `ops`.
 4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** The local SQLite scheduler reads the profile's `discountExpiresOn` and sends idempotent renewal alerts using the configured lead time (15 days by default). It also sends overdue next-bill verification alerts and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
+
+If a provider uses a claim form, the owner files it and passes the filing details and reference to the separate `ops` session.
 
 The savings summary adds recorded savings by case. Separate cases can count the same
 invoice twice, and the 12-month projection includes savings from expired offers.
