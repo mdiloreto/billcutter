@@ -44,7 +44,7 @@ Para conectar WhatsApp y sincronizar las habilidades con tu cliente de IA, sigue
 
 Consigue un token de Microsoft Graph en una aplicación que hayas autorizado con [`Mail.Read` delegado](https://learn.microsoft.com/es-es/graph/permissions-reference#mailread). Para Outlook.com o Hotmail, la aplicación debe admitir cuentas personales de Microsoft. La aplicación obtiene y renueva el token. El permiso cubre el buzón y el comando limita la lectura a la carpeta indicada.
 
-Busca el identificador de la carpeta con [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/es-es/graph/api/user-list-mailfolders?view=graph-rest-1.0). Con el CLI compilado, indica el identificador y guarda el token en un archivo accesible solo para tu usuario.
+Usa [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/es-es/graph/api/user-list-mailfolders?view=graph-rest-1.0) para buscar identificadores de carpetas de primer nivel en la misma cuenta. Para una carpeta de facturas anidada, usa [`GET /me/mailFolders/{parent-id}/childFolders?$select=id,displayName`](https://learn.microsoft.com/graph/api/mailfolder-list-childfolders). Con el CLI compilado, indica el identificador y guarda el token en un archivo accesible solo para tu usuario.
 
 ```bash
 BILLCUTTER_OUTLOOK_TOKEN_FILE="$HOME/.config/billcutter/outlook-token" \

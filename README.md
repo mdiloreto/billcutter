@@ -109,7 +109,7 @@ curl -fsS http://127.0.0.1:8796/healthz
 
 Use an access token from a Microsoft Graph application you authorize for the mailbox with delegated [`Mail.Read`](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread). The application must support personal Microsoft accounts for Outlook.com or Hotmail. Token acquisition and renewal happen in that application. The CLI limits reads to the selected folder, while the Graph grant covers the mailbox.
 
-Find the dedicated folder's ID with [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/en-us/graph/api/user-list-mailfolders?view=graph-rest-1.0) using the same account. After building the CLI, point it at an owner-only file containing the access token and pass the folder ID:
+Use [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/en-us/graph/api/user-list-mailfolders?view=graph-rest-1.0) to find top-level folder IDs in the same account. For a nested billing folder, use [`GET /me/mailFolders/{parent-id}/childFolders?$select=id,displayName`](https://learn.microsoft.com/graph/api/mailfolder-list-childfolders). After building the CLI, point it at an owner-only file containing the access token and pass the folder ID.
 
 ```bash
 BILLCUTTER_OUTLOOK_TOKEN_FILE="$HOME/.config/billcutter/outlook-token" \
