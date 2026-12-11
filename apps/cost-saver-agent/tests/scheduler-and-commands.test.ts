@@ -331,6 +331,7 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     openStores.push(store);
 
     const { profile } = store.upsertProfile({
+      id: 'command-status-service',
       providerSlug: 'movistar',
       country: 'AR',
       category: 'isp',
@@ -353,6 +354,18 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
       validUntil: '2026-06-30',
       status: 'active',
     });
+
+    const { savingsCase } = store.upsertCase({
+      id: 'evidence-case', profileId: profile.id, providerSlug: profile.providerSlug, kind: 'negotiation',
+      channel: 'web_chat', status: 'closed', validUntil: '2026-06-10',
+    });
+    for (const [periodStart, periodEnd] of [['2026-04-01', '2026-04-30'], ['2026-05-01', '2026-05-31']] as const) {
+      store.recordSavingsEvidence({
+        caseId: savingsCase.id, currency: profile.currency, periodStart, periodEnd,
+        cadence: 'monthly', complete: true, observedAmountMinor: 3000000, comparisonAmountMinor: 5000000,
+        observedInvoiceRef: `invoice-${periodStart}`, comparisonInvoiceRef: `comparison-${periodStart}`,
+      });
+    }
 
     const handler = createBillcutterCommandHandler({
       store,
@@ -409,7 +422,7 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
       expect(outcome).toBe('ignored');
     }
     expect(rejectedReplies).toHaveLength(0);
-    expect(store.listCases()).toHaveLength(0);
+    expect(store.listCases()).toEqual([savingsCase]);
 
     // 2. Verified human-device /status
     const statusReplies: RecordedReply[] = [];
@@ -430,6 +443,9 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     expect(statusReplies).toHaveLength(1);
     expect(statusReplies[0]?.text).toContain('Profiles: 1');
     expect(statusReplies[0]?.text).toContain('Upcoming expiries (<=15d): 1');
+    expect(statusReplies[0]?.text).toContain('Realized savings: ARS 40000.00');
+    expect(statusReplies[0]?.text).toContain('Projected monthly savings: ARS 20000.00/mo');
+    expect(statusReplies[0]?.text).toContain('Projected annualized savings: ARS 240000.00/yr');
     expect(statusReplies[0]?.text).toContain('movistar');
 
     // 3. Verified human-device /promos and /promos movistar
@@ -471,7 +487,7 @@ describe('Billcutter deterministic IANA scheduler, multi-sink dispatch, and WA c
     expect(renewReplies[0]?.text).toContain('Planned renewal case created:');
     expect(renewReplies[0]?.text).toContain('billcutter-negotiate');
 
-    const cases = store.listCases({ providerSlug: 'movistar' });
+    const cases = store.listCases({ providerSlug: 'movistar', openOnly: true });
     expect(cases).toHaveLength(1);
     expect(cases[0]?.kind).toBe('negotiation');
     expect(cases[0]?.status).toBe('planned');

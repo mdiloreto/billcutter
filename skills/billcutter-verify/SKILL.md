@@ -30,9 +30,11 @@ This skill closes the accountability loop so negotiated savings are measured aga
   - `billcutter_verification_list` — list pending, due, or overdue next-bill verification tasks linked to accepted cases.
   - `billcutter_case_list` — retrieve the accepted case's promised final tax-inclusive amount, waiver percentage, validity window, and `ticket_ref`/`gestionId`.
   - `billcutter_profile_list` — inspect the tracked service baseline and renewal schedule.
-  - `billcutter_savings_summary` — check verified savings and estimates by currency. Historical amounts that cannot be reconciled with a documented comparison and verified charge appear under `legacyByCurrency`.
+  - `billcutter_savings_report` — check realized savings and active projections by currency from documented billing periods.
+  - `billcutter_savings_summary` — consult original case-based savings and historical amounts in `legacyByCurrency` when reviewing older records.
 - **Write (`propose` scope)**:
-  - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. The tool returns the outcome from comparing the observed and promised amounts.
+  - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. A conforming bill marks the case verified when recorded against its latest verification. Use optional `settledClaim` only with confirmed resolution of its linked billing claim.
+  - `billcutter_savings_evidence_record` — record the independently documented observed and comparison invoices for the linked case.
   - `billcutter_case_upsert` — enrich the returned claim by its `id`. Create a manual claim only when the evidence shows a discrepancy the amount comparison cannot detect.
   - `billcutter_profile_upsert` — update the verified recurring tax-inclusive monthly fee and expiry date when confirmed.
 
@@ -72,7 +74,7 @@ Evaluate the billed amount against the accepted case record:
 1. **Promised terms reflected in an amount at or below the expected charge (`verified`)**:
    - The promised discount, `$0` fee waiver, or cancellation is reflected cleanly on the statement and no existing bundle credit was silently dropped.
    - Call `billcutter_verification_record` with the verification ID, tax-inclusive observed amount in minor units, and currency. Keep the billing period and a sanitized evidence reference in the owner’s private evidence record.
-   - Report confirmed savings only when the response includes a `savingsEvent`. For an equal or higher charge compared with the documented amount, report the observed change. If the comparison is missing, report that the promised amount was verified and the savings are unknown.
+   - For an equal or higher charge compared with the documented amount, report the observed change. If the comparison is missing, report that the promised amount was verified and the savings are unknown.
    - Update `billcutter_profile_upsert` if needed so the verified monthly cost and expiry date stay accurate for T-15 renewal reminders.
 2. **Overcharge (`discrepancy_opened`)**:
    - The amount attributable to the same service and billing period exceeds the promised tax-inclusive total.
@@ -85,7 +87,17 @@ Evaluate the billed amount against the accepted case record:
 3. **Terms differ while the total is at or below the expected amount**:
    - Keep the original verification pending and explain the mismatch to the owner. If appropriate, create a separate planned claim in `ops` with the original ticket reference and sanitized evidence. The amount comparison would otherwise mark it verified.
 
-Each verification covers one bill. Retrying the already verified amount returns the same result. For a different amount, review the invoice and the existing verification with the owner.
+Each verification covers one bill. When an overcharge is corrected, recording the conforming amount keeps the linked claim open by default so a separate pending refund or credit can still be tracked.
+
+When the owner confirms the charge was fully reversed or the credit posted, record the conforming amount with `settledClaim: { claimId, note }`. Use the exact `followupCaseId` on the verification and a nonempty sanitized resolution note of at most 4,000 characters. This closes the linked open claim and appends the note while preserving its original estimate and terms. The response has `followupCase: null`. Use `billcutter_case_list` to inspect the closure.
+
+You can record settlement after the corrected amount was already verified by submitting that same amount with `settledClaim`. Retrying the same claim ID and trimmed note leaves the records unchanged. A different note or a reopened claim requires review with the owner. For a different observed amount after verification, review the invoice and the existing verification with the owner.
+
+When a bill is verified, record savings evidence on the linked case when both sanitized invoice references and the comparable amounts can be verified. Pass `caseId`, `currency`, inclusive `periodStart` and `periodEnd`, `cadence` (`monthly`, `annual`, or `one_time`), `observedInvoiceRef`, `comparisonInvoiceRef`, and the tax-inclusive `observedAmountMinor` and `comparisonAmountMinor` in that cycle's units. Set `complete: true` only for evidence covering the full period for the same service and currency. If you record a partial bill for review, use `complete: false` and add any relevant sanitized notes. Leave the savings amount unknown if the underlying dates, references, or comparable amounts are missing. Surface any conflicting or incomplete evidence for review and use `billcutter_savings_report` for totals.
+
+For a later monthly or annual bill with no due verification task, use `billcutter_case_list` to find the service's linked `verified` or `closed` case. Check the new bill against the same service and billing terms, then use `billcutter_savings_evidence_record` to add its period. Each `billcutter_verification_record` result applies to the original bill.
+
+Follow the claim steps above for an unresolved overcharge or terms mismatch. Defer the evidence write until the correction is documented for a complete billing period and the linked case is eligible to record it.
 
 ### Step 4 — Present Verification Report & Claim Brief to Owner
 

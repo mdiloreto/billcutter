@@ -26,6 +26,25 @@ const comparison = {
   comparisonEvidence: 'Previous invoice, June billing period',
 } as const;
 
+const juneEvidence = {
+  currency: 'ARS',
+  periodStart: '2026-05-16',
+  periodEnd: '2026-06-15',
+  cadence: 'monthly',
+  observedInvoiceRef: 'invoice-jun',
+  comparisonInvoiceRef: 'comparison-jun',
+  observedAmountMinor: 500,
+  comparisonAmountMinor: 1000,
+  complete: true,
+} as const;
+const julyEvidence = {
+  ...juneEvidence,
+  periodStart: '2026-06-16',
+  periodEnd: '2026-07-15',
+  observedInvoiceRef: 'invoice-jul',
+  comparisonInvoiceRef: 'comparison-jul',
+} as const;
+
 describe('BillcutterStore', () => {
   it('upserts, deduplicates by natural key, lists, and wraps untrusted notes on service profiles', () => {
     let clock = Date.parse('2026-06-01T12:00:00.000Z');
@@ -495,6 +514,184 @@ describe('BillcutterStore', () => {
     }
   });
 
+  it('requires successful latest evidence to enter verified and preserves legacy same-status edits', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:', nowMs: () => Date.parse('2026-06-16T12:00:00.000Z') });
+    try {
+      const input = { ...comparisonCaseInput, status: 'planned' } as const;
+      expect(() => store.upsertCase({ ...input, status: 'verified' })).toThrow('successful latest bill verification');
+      const legacy = store.upsertCase(input).savingsCase;
+      store.db.prepare("UPDATE cases SET status = 'verified' WHERE id = ?").run(legacy.id);
+      expect(store.upsertCase({ ...input, id: legacy.id, status: 'verified', terms: 'Existing offer' })
+        .savingsCase).toMatchObject({ status: 'verified', terms: { text: 'Existing offer' } });
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(0);
+
+      const closed = store.upsertCase({ ...input, id: legacy.id, status: 'closed' }).savingsCase;
+      expect(() => store.upsertCase({ ...input, id: legacy.id, status: 'verified' }))
+        .toThrow('successful latest bill verification');
+      expect(store.getCaseById(legacy.id)).toEqual(closed);
+
+      const { verification } = store.upsertCase({ ...comparisonCaseInput, id: legacy.id });
+      if (verification === null) throw new Error('Expected a bill verification');
+      expect(() => store.upsertCase({ ...input, id: legacy.id, status: 'verified' }))
+        .toThrow('successful latest bill verification');
+      const recorded = store.recordBillVerification({ caseId: legacy.id, observedAmountMinor: 450_000 });
+      expect(recorded.parentCase.status).toBe('verified');
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+
+      const newerCheck = '2026-07-01T12:00:00.000Z';
+      const insertImported = store.db.prepare(`INSERT INTO bill_verifications
+        (id, case_id, expected_check_date, expected_amount_minor, observed_amount_minor, status, checked_at)
+        VALUES (?, ?, ?, 450000, ?, 'verified', ?)`);
+      insertImported.run('z-imported-earlier', legacy.id, '2000-01-01', null, newerCheck);
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+      insertImported.run('z-imported-failed', legacy.id, verification.expectedCheckDate, 550_000, recorded.verification.checkedAt);
+      insertImported.run('a-imported-passed', legacy.id, verification.expectedCheckDate, 440_000, newerCheck);
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(0);
+      const setImportedAmount = store.db.prepare('UPDATE bill_verifications SET observed_amount_minor = ? WHERE id = ?');
+      setImportedAmount.run(null, 'z-imported-failed');
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(0);
+      store.upsertCase({ ...input, id: legacy.id, status: 'closed' });
+      expect(() => store.upsertCase({ ...input, id: legacy.id, status: 'verified' }))
+        .toThrow('successful latest bill verification');
+      setImportedAmount.run(450_000, 'z-imported-failed');
+      expect(store.upsertCase({ ...input, id: legacy.id, status: 'verified' }).savingsCase.status).toBe('verified');
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([
+    { oldDate: '2026-06-01', observedAmountMinor: 440_000 },
+    { oldDate: '2026-06-01', observedAmountMinor: 500_000 },
+    { oldDate: '2026-07-01', observedAmountMinor: 440_000 },
+    { oldDate: '2026-07-01', observedAmountMinor: 500_000 },
+  ])('keeps an old imported bill from changing the latest result ($oldDate, $observedAmountMinor)', ({
+    oldDate, observedAmountMinor,
+  }) => {
+    let clock = Date.parse('2026-07-04T12:00:00.000Z');
+    const store = openBillcutterStore({ dbPath: ':memory:', nowMs: () => clock });
+    try {
+      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const { savingsCase } = store.upsertCase({
+        ...comparisonCaseInput, status: 'planned', profileId: profile.id,
+      });
+      const insertVerification = store.db.prepare(`INSERT INTO bill_verifications
+        (id, case_id, expected_check_date, expected_amount_minor, comparison_amount_minor, comparison_evidence_untrusted)
+        VALUES (?, ?, ?, 450000, ?, ?)`);
+      insertVerification.run('a-old-import', savingsCase.id, oldDate, comparison.comparisonAmountMinor, comparison.comparisonEvidence);
+      insertVerification.run('z-latest-import', savingsCase.id, '2026-07-01', null, null);
+      const oldOvercharge = observedAmountMinor > 450_000;
+      const latest = store.recordBillVerification({
+        verificationId: 'z-latest-import', observedAmountMinor: oldOvercharge ? 450_000 : 500_000,
+      });
+
+      clock += 60_000;
+      const old = store.recordBillVerification({ verificationId: 'a-old-import', observedAmountMinor });
+      expect(old.verification.status).toBe(oldOvercharge ? 'discrepancy_opened' : 'verified');
+      expect(old.verification.checkedAt).toBe(new Date(clock).toISOString());
+      expect(old.parentCase).toEqual(latest.parentCase);
+      expect(old.savingsEvent).toBeNull();
+      expect(store.listSavingsEvents()).toEqual([]);
+      expect(store.getSavingsSummary().verifiedCaseCount).toBe(oldOvercharge ? 1 : 0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([false, true])('settles only the exact open claim and safely replays a resolution (verified first: %s)', (verifyFirst) => {
+    let clock = Date.parse('2026-06-16T12:00:00.000Z');
+    const store = openBillcutterStore({ dbPath: ':memory:', nowMs: () => clock });
+    try {
+      const { profile } = store.upsertProfile(comparisonProfileInput);
+      const { savingsCase } = store.upsertCase({
+        ...comparisonCaseInput, ...comparison, profileId: profile.id, validUntil: '2026-06-15',
+      });
+      const discrepancy = store.recordBillVerification({ caseId: savingsCase.id, observedAmountMinor: 500_000 });
+      const claim = discrepancy.followupCase;
+      if (claim === null) throw new Error('Expected a linked billing claim');
+
+      const claimInput = { id: claim.id, kind: 'billing_claim', providerSlug: claim.providerSlug, channel: claim.channel } as const;
+      const unrelated = store.upsertCase({ ...claimInput, id: 'unrelated-claim', profileId: profile.id }).savingsCase;
+      const correction = { verificationId: discrepancy.verification.id, observedAmountMinor: 445_000, currency: 'ARS' };
+      const resolved = { ...correction, settledClaim: { claimId: claim.id, note: '  Credit posted for June.  ' } };
+      const snapshot = () => ({ cases: store.listCases(), verifications: store.listVerifications(), events: store.listSavingsEvents() });
+      const disputed = snapshot();
+      expect(() => store.recordBillVerification({ ...resolved, observedAmountMinor: 500_000 })).toThrow('conforming');
+      expect(() => store.recordBillVerification({ ...resolved, currency: 'USD' })).toThrow('currency');
+      expect(() => store.recordBillVerification({ ...resolved, settledClaim: { ...resolved.settledClaim, claimId: unrelated.id } }))
+        .toThrow('linked billing claim');
+      for (const note of ['   ', 'a'.repeat(4001)]) {
+        expect(() => store.recordBillVerification({ ...resolved, settledClaim: { claimId: claim.id, note } }))
+          .toThrow('nonempty sanitized note');
+      }
+      expect(snapshot()).toEqual(disputed);
+
+      store.upsertCase({ ...claimInput, status: 'closed', estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+      const manuallyClosed = snapshot();
+      expect(() => store.recordBillVerification(resolved)).toThrow('must be open');
+      expect(snapshot()).toEqual(manuallyClosed);
+      store.upsertCase({ ...claimInput, status: 'planned', estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+
+      const otherProfile = store.upsertProfile({ ...comparisonProfileInput, planLabel: 'Other service' }).profile;
+      const relinkLegacyClaim = store.db.prepare('UPDATE cases SET profile_id = ? WHERE id = ?');
+      relinkLegacyClaim.run(otherProfile.id, claim.id);
+      const mismatched = snapshot();
+      expect(() => store.recordBillVerification(resolved)).toThrow('linked billing claim');
+      expect(snapshot()).toEqual(mismatched);
+      relinkLegacyClaim.run(profile.id, claim.id);
+
+      if (!verifyFirst) {
+        store.db.exec(`CREATE TRIGGER reject_verification BEFORE UPDATE ON bill_verifications
+          WHEN NEW.status = 'verified' BEGIN SELECT RAISE(ABORT, 'Synthetic verification write failure'); END;`);
+        const beforeFailure = snapshot();
+        expect(() => store.recordBillVerification(resolved)).toThrow('Synthetic verification write failure');
+        expect(snapshot()).toEqual(beforeFailure);
+        store.db.exec('DROP TRIGGER reject_verification');
+      }
+
+      const corrected = verifyFirst ? store.recordBillVerification(correction) : null;
+      if (corrected !== null) {
+        expect(corrected).toMatchObject({ followupCase: null, verification: { status: 'verified', followupCaseId: claim.id } });
+        expect(store.getCaseById(claim.id)).toEqual(claim);
+      }
+
+      clock += 60_000;
+      const settlement = store.recordBillVerification(resolved);
+      expect(settlement).toMatchObject({
+        followupCase: null,
+        parentCase: { status: 'verified' },
+        verification: { status: 'verified', followupCaseId: claim.id },
+        savingsEvent: { monthlySavingsMinor: 115_000 },
+      });
+      if (corrected !== null) expect(settlement).toEqual(corrected);
+      expect(store.getCaseById(claim.id)).toEqual({
+        ...claim,
+        status: 'closed',
+        terms: { untrusted: true, text: `${claim.terms.text}\nResolution: Credit posted for June.` },
+        updatedAt: new Date(clock).toISOString(),
+      });
+      expect(store.getCaseById(unrelated.id)).toEqual(unrelated);
+
+      const afterSettlement = snapshot();
+      clock += 60_000;
+      expect(store.recordBillVerification({ ...resolved, settledClaim: { claimId: claim.id, note: 'Credit posted for June.' } }))
+        .toEqual(settlement);
+      expect(() => store.recordBillVerification({ ...resolved, settledClaim: { claimId: claim.id, note: 'Different credit' } }))
+        .toThrow('conflicts with a recorded claim resolution');
+      expect(() => store.recordBillVerification({ ...resolved, observedAmountMinor: 444_000 }))
+        .toThrow('Cannot change the observed amount');
+      expect(snapshot()).toEqual(afterSettlement);
+
+      store.upsertCase({ ...claimInput, status: 'disputed', estimatedMonthlySavingsMinor: claim.estimatedMonthlySavingsMinor });
+      const reopened = snapshot();
+      expect(() => store.recordBillVerification(resolved)).toThrow('conflicts with a recorded claim resolution');
+      expect(snapshot()).toEqual(reopened);
+    } finally {
+      store.close();
+    }
+  });
+
   it('confirms conforming bills without claiming savings from list prices, increases, or missing evidence', () => {
     const store = openBillcutterStore({ dbPath: ':memory:' });
     try {
@@ -549,6 +746,7 @@ describe('BillcutterStore', () => {
       const oldSchema = new DatabaseSync(dbPath);
       try {
         oldSchema.exec(`
+          DROP TABLE savings_evidence;
           ALTER TABLE bill_verifications DROP COLUMN comparison_amount_minor;
           ALTER TABLE bill_verifications DROP COLUMN comparison_evidence_untrusted;
         `);
@@ -586,6 +784,9 @@ describe('BillcutterStore', () => {
         expect(migrated.listSavingsEvents()).toHaveLength(2);
         expect(migrated.listSavingsEvents()).toContainEqual(modernEvent);
         expect(migrated.listSavingsEvents()).toContainEqual(legacyEvent);
+        expect(migrated.getSavingsReport()).toMatchObject({
+          version: 2, evidenceCount: 0, byCurrency: [],
+        });
       } finally {
         migrated.close();
       }
@@ -620,6 +821,208 @@ describe('BillcutterStore', () => {
         legacyByCurrency: [{ currency, monthlySavingsMinor: amount, eventCount: 1 }],
       });
       expect(store.listSavingsEvents()).toEqual([storedEvent]);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe('Billcutter savings evidence', () => {
+  const evidenceProfileInput = { ...comparisonProfileInput, id: 'evidence-service' } as const;
+
+  it('deduplicates across cases and projects two consecutive cycles once per stable profile', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { profile: otherProfile } = store.upsertProfile({
+        ...evidenceProfileInput, id: 'office-service', planLabel: 'Office internet',
+      });
+      const acceptedInput = { ...comparisonCaseInput, profileId: profile.id, validUntil: '2026-07-31' };
+      const { savingsCase: first, verification } = store.upsertCase({ ...acceptedInput, id: 'evidence-case' });
+      const { savingsCase: duplicateCase } = store.upsertCase({
+        ...acceptedInput, id: 'duplicate-case', validUntil: '2026-12-31',
+      });
+      const { savingsCase: otherCase } = store.upsertCase({
+        ...acceptedInput, id: 'office-case', profileId: otherProfile.id,
+      });
+      const firstInput = { ...juneEvidence, caseId: first.id, notes: 'Tax-inclusive invoice reviewed' };
+      const initial = store.recordSavingsEvidence(firstInput);
+      expect(initial).toMatchObject({ created: true, conflict: false, evidence: { caseId: first.id } });
+      expect(store.recordSavingsEvidence(firstInput)).toEqual({ ...initial, created: false });
+      expect(store.recordSavingsEvidence({ ...firstInput, caseId: duplicateCase.id })).toEqual({
+        ...initial, created: false,
+      });
+      expect(store.getSavingsReport({ asOfDate: '2026-06-15' }).byCurrency).toEqual([{
+        currency: 'ARS', evidenceCount: 1, conflictCount: 0, incompleteCount: 0,
+        realizedSavingsMinor: 500, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0,
+      }]);
+
+      expect(store.recordSavingsEvidence({ ...firstInput, caseId: otherCase.id }).created).toBe(true);
+      const july = store.recordSavingsEvidence({ ...julyEvidence, caseId: first.id });
+      expect(store.recordSavingsEvidence({ ...julyEvidence, caseId: duplicateCase.id })).toEqual({
+        ...july, created: false,
+      });
+      expect(store.getSavingsReport({ asOfDate: '2026-07-31' }).byCurrency).toEqual([{
+        currency: 'ARS', evidenceCount: 3, conflictCount: 0, incompleteCount: 0,
+        realizedSavingsMinor: 1500, projectedMonthlySavingsMinor: 500, projectedAnnualizedSavingsMinor: 6000,
+      }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-08-01' }).byCurrency).toMatchObject([{
+        realizedSavingsMinor: 1500, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0,
+      }]);
+      expect(store.getCaseById(first.id)).toEqual(first);
+      expect(store.listVerifications({ caseId: first.id })).toEqual([verification]);
+      expect(store.listSavingsEvents()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('stores partial notes and suppresses older projections when newer regular evidence is incomplete or conflicted', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { savingsCase: accepted } = store.upsertCase({
+        ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id, validUntil: '2026-12-31',
+      });
+      const caseId = accepted.id;
+      store.recordSavingsEvidence({ ...juneEvidence, caseId });
+      store.recordSavingsEvidence({ ...julyEvidence, caseId });
+      const august = {
+        ...julyEvidence, caseId, periodStart: '2026-07-16', periodEnd: '2026-08-15',
+        observedInvoiceRef: 'invoice-aug', comparisonInvoiceRef: 'comparison-aug',
+      };
+      const partial = store.recordSavingsEvidence({ ...august, complete: false, notes: 'One page missing' });
+      expect(partial.evidence.notes).toEqual({ untrusted: true, text: 'One page missing' });
+      expect(store.getSavingsReport({ asOfDate: '2026-08-14' }).byCurrency).toMatchObject([{
+        evidenceCount: 2, realizedSavingsMinor: 1000, projectedMonthlySavingsMinor: 500,
+      }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-08-15' }).byCurrency).toMatchObject([{
+        evidenceCount: 3, incompleteCount: 1, conflictCount: 0,
+        realizedSavingsMinor: 1000, projectedMonthlySavingsMinor: 0,
+      }]);
+      const conflict = store.recordSavingsEvidence({ ...august, notes: 'Coverage is disputed' });
+      expect(conflict).toMatchObject({
+        created: true, conflict: true, evidence: { notes: { untrusted: true, text: 'Coverage is disputed' } },
+      });
+      expect(store.recordSavingsEvidence({ ...august, complete: false, notes: 'One page missing' }))
+        .toEqual({ ...partial, created: false, conflict: true });
+      expect(store.getSavingsReport({ asOfDate: '2026-08-15' }).byCurrency).toMatchObject([{
+        evidenceCount: 4, incompleteCount: 1, conflictCount: 2,
+        realizedSavingsMinor: 1000, projectedMonthlySavingsMinor: 0,
+      }]);
+      const alternate = store.recordSavingsEvidence({
+        ...julyEvidence, caseId, periodStart: '2026-07-15', periodEnd: '2026-07-15',
+        observedInvoiceRef: 'other-invoice', cadence: 'one_time',
+      });
+      expect(alternate.conflict).toBe(true);
+      expect(store.getSavingsReport({ asOfDate: '2026-07-15' }).byCurrency).toMatchObject([{
+        evidenceCount: 3, conflictCount: 2, realizedSavingsMinor: 500, projectedMonthlySavingsMinor: 0,
+      }]);
+      const reused = store.recordSavingsEvidence({
+        ...juneEvidence, caseId, periodStart: '2026-09-01', periodEnd: '2026-09-30',
+      });
+      expect(reused.conflict).toBe(true);
+      expect(store.getSavingsReport({ asOfDate: '2026-09-30' })).toMatchObject({
+        evidenceCount: 6, conflictCount: 6, incompleteCount: 1,
+        byCurrency: [{ realizedSavingsMinor: 0, projectedMonthlySavingsMinor: 0 }],
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('reports annual and one-time evidence in cycle units with separate currencies and frozen terms', () => {
+    const store = openBillcutterStore({
+      dbPath: ':memory:', timezone: 'America/Argentina/Buenos_Aires',
+      nowMs: () => Date.parse('2026-06-02T01:00:00Z'),
+    });
+    try {
+      const { profile } = store.upsertProfile({
+        ...evidenceProfileInput, currency: 'USD', discountExpiresOn: '2026-12-31',
+      });
+      const initial = {
+        ...comparisonCaseInput, id: 'annual-evidence-case', status: 'closed',
+        profileId: profile.id, validUntil: '2026-06-01',
+      } as const;
+      const { savingsCase: annual } = store.upsertCase(initial);
+      store.recordSavingsEvidence({
+        ...juneEvidence, caseId: annual.id, currency: 'USD', cadence: 'annual',
+        periodStart: '2025-06-02', periodEnd: '2026-06-01', observedAmountMinor: 7200, comparisonAmountMinor: 12000,
+      });
+      store.upsertCase({ ...initial, validUntil: '2027-06-01' });
+      store.db.prepare('UPDATE service_profiles SET provider_slug = ? WHERE id = ?').run('renamed', profile.id);
+      const { profile: local } = store.upsertProfile({
+        ...evidenceProfileInput, id: 'other-service', providerSlug: 'other-service',
+      });
+      const { savingsCase: oneTime } = store.upsertCase({
+        ...initial, id: 'one-time-evidence-case', profileId: local.id,
+        providerSlug: local.providerSlug, validUntil: '2026-12-31',
+      });
+      store.recordSavingsEvidence({
+        ...juneEvidence, caseId: oneTime.id, cadence: 'one_time',
+        periodStart: '2026-06-01', periodEnd: '2026-06-01',
+      });
+      expect(store.getSavingsReport()).toMatchObject({
+        asOfDate: '2026-06-01',
+        byCurrency: [
+          { currency: 'ARS', realizedSavingsMinor: 500, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 0 },
+          { currency: 'USD', realizedSavingsMinor: 4800, projectedMonthlySavingsMinor: 0, projectedAnnualizedSavingsMinor: 4800 },
+        ],
+      });
+      expect(store.getSavingsReport({ providerSlug: 'Example ISP' }).byCurrency).toMatchObject([
+        { currency: 'USD', realizedSavingsMinor: 4800 },
+      ]);
+      expect(store.getSavingsReport({ providerSlug: 'renamed' }).byCurrency).toEqual([]);
+      expect(store.getSavingsReport({ asOfDate: '2026-06-02', providerSlug: 'example-isp' }).byCurrency)
+        .toMatchObject([{ projectedAnnualizedSavingsMinor: 0, realizedSavingsMinor: 4800 }]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('rejects complete daily spans labeled monthly or annual without blocking short partial evidence', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { savingsCase } = store.upsertCase({ ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id });
+      const oneDay = { ...juneEvidence, caseId: savingsCase.id, periodEnd: juneEvidence.periodStart };
+      expect(() => store.recordSavingsEvidence(oneDay)).toThrow('must cover 28 to 31 days');
+      expect(() => store.recordSavingsEvidence({ ...oneDay, cadence: 'annual' })).toThrow('must cover 365 or 366 days');
+      expect(store.recordSavingsEvidence({ ...oneDay, complete: false }).created).toBe(true);
+      expect(store.getSavingsReport({ asOfDate: '2026-06-15' })).toMatchObject({
+        evidenceCount: 1, incompleteCount: 1, byCurrency: [{ realizedSavingsMinor: 0 }],
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('requires consecutive monthly periods with the same difference', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const { profile } = store.upsertProfile(evidenceProfileInput);
+      const { savingsCase } = store.upsertCase({
+        ...comparisonCaseInput, id: 'evidence-case', profileId: profile.id, validUntil: '2026-12-31',
+      });
+      const first = { ...juneEvidence, caseId: savingsCase.id };
+      store.recordSavingsEvidence(first);
+      store.recordSavingsEvidence({
+        ...first, periodStart: '2026-07-01', periodEnd: '2026-07-31', observedInvoiceRef: 'invoice-jul',
+      });
+      const august = {
+        ...first, periodStart: '2026-08-01', periodEnd: '2026-08-31',
+        observedInvoiceRef: 'invoice-aug', observedAmountMinor: 600,
+      };
+      store.recordSavingsEvidence(august);
+      store.recordSavingsEvidence({
+        ...august, periodStart: '2026-09-01', periodEnd: '2026-09-30', observedInvoiceRef: 'invoice-sep',
+      });
+      expect(store.getSavingsReport({ asOfDate: '2026-07-31' }).byCurrency)
+        .toMatchObject([{ projectedMonthlySavingsMinor: 0 }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-08-31' }).byCurrency)
+        .toMatchObject([{ projectedMonthlySavingsMinor: 0 }]);
+      expect(store.getSavingsReport({ asOfDate: '2026-09-30' }).byCurrency)
+        .toMatchObject([{ realizedSavingsMinor: 1800, projectedMonthlySavingsMinor: 400 }]);
     } finally {
       store.close();
     }
