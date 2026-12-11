@@ -208,6 +208,13 @@ describe('BillcutterStore', () => {
     });
 
     try {
+      expect(store.getSavingsSummary()).toMatchObject({
+        verifiedMonthlySavingsMinor: 0,
+        verifiedAnnualizedSavingsMinor: 0,
+        estimatedOpenMonthlySavingsMinor: 0,
+        byCurrency: [],
+      });
+
       const { profile: ispProfile } = store.upsertProfile({
         providerSlug: 'movistar',
         country: 'AR',
@@ -241,9 +248,26 @@ describe('BillcutterStore', () => {
         achievedMonthlyMinor: 2_500_000,
         expectedCheckDate: '2026-06-15',
       });
+      for (const observedAmountMinor of [1_500, 3_000_000]) {
+        expect(() =>
+          store.recordBillVerification({
+            caseId: accepted1.savingsCase.id,
+            observedAmountMinor,
+            currency: 'USD',
+          }),
+        ).toThrow('Bill verification currency must match the linked profile currency');
+      }
+      expect(store.listVerifications({ caseId: accepted1.savingsCase.id })).toEqual([
+        accepted1.verification,
+      ]);
+      expect(store.getCaseById(accepted1.savingsCase.id)).toEqual(accepted1.savingsCase);
+      expect(store.listSavingsEvents()).toEqual([]);
+      expect(store.listCases({ kind: 'billing_claim' })).toEqual([]);
+
       const ver1Result = store.recordBillVerification({
         caseId: accepted1.savingsCase.id,
         observedAmountMinor: 2_500_000,
+        currency: ' ars ',
       });
 
       expect(ver1Result.verification.status).toBe('verified');
@@ -252,6 +276,13 @@ describe('BillcutterStore', () => {
       expect(ver1Result.savingsEvent).not.toBeNull();
       expect(ver1Result.savingsEvent?.currency).toBe('ARS');
       expect(ver1Result.savingsEvent?.monthlySavingsMinor).toBe(2_500_000);
+
+      expect(store.getSavingsSummary()).toMatchObject({
+        verifiedMonthlySavingsMinor: 2_500_000,
+        verifiedAnnualizedSavingsMinor: 30_000_000,
+        estimatedOpenMonthlySavingsMinor: 0,
+        byCurrency: [{ currency: 'ARS' }],
+      });
 
       // Case 2: overcharge -> discrepancy_opened + automatic billing_claim follow-up case
       const accepted2 = store.upsertCase({
@@ -288,8 +319,9 @@ describe('BillcutterStore', () => {
       expect(summary.pendingVerificationCount).toBe(0);
       // 2 open cases: disputed parent case + newly opened planned billing_claim follow-up
       expect(summary.openCaseCount).toBe(2);
-      expect(summary.verifiedMonthlySavingsMinor).toBe(2_500_000);
-      expect(summary.verifiedAnnualizedSavingsMinor).toBe(30_000_000);
+      expect(summary.verifiedMonthlySavingsMinor).toBeNull();
+      expect(summary.verifiedAnnualizedSavingsMinor).toBeNull();
+      expect(summary.estimatedOpenMonthlySavingsMinor).toBeNull();
       expect(summary.byCurrency).toEqual([
         {
           currency: 'ARS',

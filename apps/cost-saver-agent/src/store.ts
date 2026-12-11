@@ -229,9 +229,9 @@ export const CurrencySavingsBreakdownSchema = z.strictObject({
 export type CurrencySavingsBreakdown = z.infer<typeof CurrencySavingsBreakdownSchema>;
 
 export const SavingsSummarySchema = z.strictObject({
-  verifiedMonthlySavingsMinor: z.number().int().min(0),
-  verifiedAnnualizedSavingsMinor: z.number().int().min(0),
-  estimatedOpenMonthlySavingsMinor: z.number().int().min(0),
+  verifiedMonthlySavingsMinor: z.number().int().min(0).nullable(),
+  verifiedAnnualizedSavingsMinor: z.number().int().min(0).nullable(),
+  estimatedOpenMonthlySavingsMinor: z.number().int().min(0).nullable(),
   profileCount: z.number().int().min(0),
   activeOpportunityCount: z.number().int().min(0),
   openCaseCount: z.number().int().min(0),
@@ -1397,6 +1397,18 @@ export function createBillcutterStore(
 
         const linkedProfile =
           parentCase.profileId !== null ? getProfileById(parentCase.profileId) : null;
+        const profileCurrency = linkedProfile?.currency.trim().toUpperCase();
+        const observedCurrency = input.currency?.trim().toUpperCase();
+        if (
+          profileCurrency !== undefined &&
+          observedCurrency !== undefined &&
+          observedCurrency !== profileCurrency
+        ) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'Bill verification currency must match the linked profile currency',
+          );
+        }
 
         const observed = Math.trunc(input.observedAmountMinor);
         const expected = verification.expectedAmountMinor;
@@ -1494,7 +1506,7 @@ export function createBillcutterStore(
         if (existingEventRaw !== undefined) {
           savingsEvent = mapSavingsEventRow(existingEventRaw);
         } else {
-          const currency = (input.currency ?? linkedProfile?.currency ?? 'USD').trim().toUpperCase();
+          const currency = observedCurrency ?? profileCurrency ?? 'USD';
           const realizedMonthlySavings =
             linkedProfile !== null
               ? Math.max(0, linkedProfile.baselineMonthlyMinor - observed)
@@ -1612,15 +1624,11 @@ export function createBillcutterStore(
         }
       }
 
-      let verifiedMonthlySavingsMinor = 0;
-      let estimatedOpenMonthlySavingsMinor = 0;
       const byCurrency: CurrencySavingsBreakdown[] = [];
 
       for (const [currency, entry] of [...currencyMap.entries()].sort((a, b) =>
         a[0].localeCompare(b[0]),
       )) {
-        verifiedMonthlySavingsMinor += entry.verifiedMonthly;
-        estimatedOpenMonthlySavingsMinor += entry.estimatedOpenMonthly;
         byCurrency.push({
           currency,
           verifiedMonthlySavingsMinor: entry.verifiedMonthly,
@@ -1630,10 +1638,18 @@ export function createBillcutterStore(
         });
       }
 
+      const hasMixedCurrencies = byCurrency.length > 1;
+      const [firstCurrency] = byCurrency;
       return {
-        verifiedMonthlySavingsMinor,
-        verifiedAnnualizedSavingsMinor: verifiedMonthlySavingsMinor * 12,
-        estimatedOpenMonthlySavingsMinor,
+        verifiedMonthlySavingsMinor: hasMixedCurrencies
+          ? null
+          : (firstCurrency?.verifiedMonthlySavingsMinor ?? 0),
+        verifiedAnnualizedSavingsMinor: hasMixedCurrencies
+          ? null
+          : (firstCurrency?.verifiedAnnualizedSavingsMinor ?? 0),
+        estimatedOpenMonthlySavingsMinor: hasMixedCurrencies
+          ? null
+          : (firstCurrency?.estimatedOpenMonthlySavingsMinor ?? 0),
         profileCount: asNumber(profileCountRow.cnt, 'cnt'),
         activeOpportunityCount: asNumber(activeOppRow.cnt, 'cnt'),
         openCaseCount: asNumber(openCaseRow.cnt, 'cnt'),

@@ -107,13 +107,19 @@ curl -fsS http://127.0.0.1:8796/healthz
 | `read` | `billcutter_opportunity_list` | Query discovered promotions, card rebates, retention benchmarks, and competitor pricing offers (externally sourced text wrapped in `{ untrusted: true, text }`). |
 | `read` | `billcutter_case_list` | List open and historical `negotiation`, `fee_waiver`, `billing_claim`, and `product_cancellation` cases with channel transition history and `ticket_ref`. |
 | `read` | `billcutter_verification_list` | List pending, due, overdue, or completed post-negotiation next-bill verification tasks. |
-| `read` | `billcutter_savings_summary` | Return cumulative expected vs. verified monthly and annualized savings across providers. |
+| `read` | `billcutter_savings_summary` | Return verified monthly savings, 12-month run rates, and estimated open savings by currency. |
 | `read` | `schedule_status` | Inspect deterministic IANA-timezone schedule health, next fire times, and last delivery outcomes. |
 | `propose` | `billcutter_profile_upsert` | Create or update normalized zero-credential recurring service profiles (`ERR_SENSITIVE_DATA_FORBIDDEN` enforced). |
 | `propose` | `billcutter_opportunity_upsert` | Upsert deduplicated promotions, fee increases, and competitor anchors by source tier (`public_web`, `builtin_connector`, `browser_supervised`, `mail_readonly`, `manual`). |
 | `propose` | `billcutter_case_upsert` | Create or update savings cases across channels (`whatsapp`, `web_chat`, `formal_email`, `phone_human`), scheduling next-bill verification and T-15 renewal reminders on `accepted_by_user`. |
 | `propose` | `billcutter_verification_record` | Record `verified` or `discrepancy` outcomes for next-bill checks with actual billed tax-inclusive amount and sanitized evidence notes. |
 | `notify` | `billcutter_digest_enqueue` | Enqueue an idempotent renewal reminder, verification alert, or benefit digest to the configured Notification Sink. |
+
+Use `byCurrency` to compare amounts in the same currency. The summary returns zero for
+top-level amounts when the breakdown is empty and numeric totals for a single currency.
+With multiple currencies, all three top-level amounts and the digest's top-level
+`verifiedMonthlySavingsMinor` are `null`. Annualized fields project the verified monthly
+rate over 12 months, including when a discount is scheduled to expire sooner.
 
 ---
 
