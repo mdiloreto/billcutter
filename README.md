@@ -1,5 +1,7 @@
 # billcutter
 
+[Español (Latinoamérica)](README.es.md)
+
 Open-source recurring-bill negotiation, fee-waiver, billing-claim, and promotion-discovery agent built on [`@whatsapp-agents/sdk`](https://github.com/mdiloreto/whatsapp-agents) and [`wa-mcp-gateway`](https://github.com/mdiloreto/wa-mcp-gateway) V1.2.
 
 `billcutter` combines a deterministic, zero-LLM-token local Node.js domain agent (`@billcutter/cost-saver-agent`), a portable cross-client `SKILL.md` pack (for Claude Desktop, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, and Hermes), and declarative zero-PII community playbooks so you can cut recurring telecom, bank, utility, insurance, and subscription bills using your existing AI subscription—with zero custom LLM API keys and strict fail-closed security guardrails.
@@ -51,6 +53,8 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model, vulnerability report
 
 ## Quickstart
 
+Before starting the agent with either option, run `export BILLCUTTER_READ_TOKEN="$(openssl rand -hex 32)"` in the same shell to generate a local read-only MCP token. Configure the required scope tokens before connecting MCP clients.
+
 ### Option A — Desktop Tier 1 via Control Center & `mcp-sync`
 
 1. Start `wa-mcp-gateway` V1.2 (with Owner HTTP Bridge on `127.0.0.1:8790`) and `@whatsapp-agents/control-center` (`http://127.0.0.1:8795`) from [`whatsapp-agents`](https://github.com/mdiloreto/whatsapp-agents).
@@ -73,6 +77,8 @@ npx mcp-sync --profile ops --client claude-desktop,opencode --with-skills --dry-
 npx mcp-sync --profile negotiator --client claude-desktop,opencode --with-skills --dry-run
 ```
 
+After checking the preview, rerun the applicable `mcp-sync` command without `--dry-run` to apply the configuration.
+
 4. Register `http://127.0.0.1:8796/mcp` (read-only token) in Control Center to monitor tracked services, active cases, pending verifications, and verified savings alongside your WhatsApp mandates and approvals inbox.
 
 ### Option B — Local CLI (`billcutter-cli serve`)
@@ -89,7 +95,7 @@ TZ=America/Argentina/Buenos_Aires \
   node apps/cost-saver-agent/dist/cli.js serve
 ```
 
-Verify liveness on loopback:
+Verify liveness on loopback from another terminal:
 
 ```bash
 curl -fsS http://127.0.0.1:8796/healthz
