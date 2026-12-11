@@ -201,6 +201,84 @@ describe('BillcutterStore', () => {
     }
   });
 
+  it('preserves the profile currency and linkage of scheduled bill verifications', () => {
+    const store = openBillcutterStore({ dbPath: ':memory:' });
+    try {
+      const profileInput = {
+        providerSlug: 'movistar',
+        country: 'AR',
+        category: 'isp',
+        planLabel: 'Fibra 300',
+        currency: 'ARS',
+        baselineMonthlyMinor: 5_000_000,
+        currentMonthlyMinor: 5_000_000,
+      } as const;
+      const { profile } = store.upsertProfile(profileInput);
+      const sameCurrency = store.upsertProfile({ ...profileInput, planLabel: 'Fibra 600' }).profile;
+      const otherCurrency = store.upsertProfile({
+        ...profileInput,
+        planLabel: 'Fibra USD',
+        currency: 'USD',
+      }).profile;
+      const caseInput = {
+        providerSlug: profile.providerSlug,
+        kind: 'negotiation',
+        channel: 'web_chat',
+        status: 'accepted_by_user',
+        achievedMonthlyMinor: 2_500_000,
+      } as const;
+      const { savingsCase, verification } = store.upsertCase({
+        ...caseInput,
+        profileId: profile.id,
+      });
+      const { savingsCase: unlinkedCase, verification: unlinkedVerification } =
+        store.upsertCase(caseInput);
+
+      expect(() => store.upsertProfile({ ...profileInput, id: profile.id, currency: 'USD' }))
+        .toThrow('Cannot change the currency of a service profile with bill verifications');
+      expect(store.getProfileById(profile.id)).toEqual(profile);
+
+      for (const update of [
+        { id: savingsCase.id, profileId: otherCurrency.id },
+        { id: savingsCase.id, profileId: null },
+        { id: unlinkedCase.id, profileId: profile.id },
+      ]) {
+        expect(() => store.upsertCase({ ...caseInput, ...update, channel: 'formal_email' }))
+          .toThrow('A case with a bill verification can only move between profiles in the same currency');
+      }
+      expect(store.getCaseById(savingsCase.id)).toEqual(savingsCase);
+      expect(store.getCaseById(unlinkedCase.id)).toEqual(unlinkedCase);
+      expect(store.listVerifications({ caseId: savingsCase.id })).toEqual([verification]);
+      expect(store.listVerifications({ caseId: unlinkedCase.id })).toEqual([unlinkedVerification]);
+
+      const updated = store.upsertProfile({
+        ...profileInput,
+        currency: ' ars ',
+        currentMonthlyMinor: 2_500_000,
+      });
+      expect(updated.profile).toMatchObject({
+        id: profile.id,
+        currency: 'ARS',
+        currentMonthlyMinor: 2_500_000,
+      });
+      const reassigned = store.upsertCase({
+        ...caseInput,
+        id: savingsCase.id,
+        profileId: sameCurrency.id,
+      });
+      expect(reassigned.savingsCase.profileId).toBe(sameCurrency.id);
+      expect(reassigned.verification).toEqual(verification);
+      const unverifiedProfile = store.upsertProfile({
+        ...profileInput,
+        id: otherCurrency.id,
+        planLabel: otherCurrency.planLabel,
+      });
+      expect(unverifiedProfile.profile.currency).toBe('ARS');
+    } finally {
+      store.close();
+    }
+  });
+
   it('records verified bills into savings_events and opens billing_claim follow-up cases on overcharge', () => {
     const store = openBillcutterStore({
       dbPath: ':memory:',
@@ -208,6 +286,13 @@ describe('BillcutterStore', () => {
     });
 
     try {
+      expect(store.getSavingsSummary()).toMatchObject({
+        verifiedMonthlySavingsMinor: 0,
+        verifiedAnnualizedSavingsMinor: 0,
+        estimatedOpenMonthlySavingsMinor: 0,
+        byCurrency: [],
+      });
+
       const { profile: ispProfile } = store.upsertProfile({
         providerSlug: 'movistar',
         country: 'AR',
@@ -241,9 +326,26 @@ describe('BillcutterStore', () => {
         achievedMonthlyMinor: 2_500_000,
         expectedCheckDate: '2026-06-15',
       });
+      for (const observedAmountMinor of [1_500, 3_000_000]) {
+        expect(() =>
+          store.recordBillVerification({
+            caseId: accepted1.savingsCase.id,
+            observedAmountMinor,
+            currency: 'USD',
+          }),
+        ).toThrow('Bill verification currency must match the linked profile currency');
+      }
+      expect(store.listVerifications({ caseId: accepted1.savingsCase.id })).toEqual([
+        accepted1.verification,
+      ]);
+      expect(store.getCaseById(accepted1.savingsCase.id)).toEqual(accepted1.savingsCase);
+      expect(store.listSavingsEvents()).toEqual([]);
+      expect(store.listCases({ kind: 'billing_claim' })).toEqual([]);
+
       const ver1Result = store.recordBillVerification({
         caseId: accepted1.savingsCase.id,
         observedAmountMinor: 2_500_000,
+        currency: ' ars ',
       });
 
       expect(ver1Result.verification.status).toBe('verified');
@@ -252,6 +354,13 @@ describe('BillcutterStore', () => {
       expect(ver1Result.savingsEvent).not.toBeNull();
       expect(ver1Result.savingsEvent?.currency).toBe('ARS');
       expect(ver1Result.savingsEvent?.monthlySavingsMinor).toBe(2_500_000);
+
+      expect(store.getSavingsSummary()).toMatchObject({
+        verifiedMonthlySavingsMinor: 2_500_000,
+        verifiedAnnualizedSavingsMinor: 30_000_000,
+        estimatedOpenMonthlySavingsMinor: 0,
+        byCurrency: [{ currency: 'ARS' }],
+      });
 
       // Case 2: overcharge -> discrepancy_opened + automatic billing_claim follow-up case
       const accepted2 = store.upsertCase({
@@ -288,8 +397,9 @@ describe('BillcutterStore', () => {
       expect(summary.pendingVerificationCount).toBe(0);
       // 2 open cases: disputed parent case + newly opened planned billing_claim follow-up
       expect(summary.openCaseCount).toBe(2);
-      expect(summary.verifiedMonthlySavingsMinor).toBe(2_500_000);
-      expect(summary.verifiedAnnualizedSavingsMinor).toBe(30_000_000);
+      expect(summary.verifiedMonthlySavingsMinor).toBeNull();
+      expect(summary.verifiedAnnualizedSavingsMinor).toBeNull();
+      expect(summary.estimatedOpenMonthlySavingsMinor).toBeNull();
       expect(summary.byCurrency).toEqual([
         {
           currency: 'ARS',

@@ -31,9 +31,9 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 `billcutter` closes the full accountability loop across recurring bills and promotions:
 
 1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 scoped read-only `gwscli`/IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
-2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Four-phase resilient multi-channel workflow that navigates WhatsApp Business Menus (`wa_menu_reply` with deterministic `wa_send_text` fallback on `ERR_UNSUPPORTED_OPERATION`), answers queue keep-alives within bounded mandates, pivots cleanly to `web_chat`, `formal_email`, or `phone_human` when a bot refuses human escalation, and captures written terms + `<CASE_NUMBER>` before owner sign-off.
-3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Runs on the next billing cycle to compare actual invoiced charges against promised tax-inclusive discounts, `$0` waivers, or product cancellations—automatically opening a `planned` `billing_claim` brief whenever a discrepancy is detected.
-4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** Deterministic local SQLite scheduler emits idempotent renewal alerts `N` days (default 15 days) before active discounts expire, overdue next-bill verification alerts, and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
+2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Navigate WhatsApp Business Menus, answer queue keep-alives within a bounded mandate, and pivot to `web_chat`, `formal_email`, or `phone_human` if the bot cannot escalate. Capture the written terms and `<CASE_NUMBER>` and hand sanitized case updates to the owner for recording in a separate `ops` session.
+3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Compare the next invoice with the promised tax-inclusive amount and written terms. Recording an overcharge opens a linked `planned` `billing_claim`. For a terms mismatch without an overcharge, the verification stays pending for review in `ops`.
+4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** The local SQLite scheduler reads the profile's `discountExpiresOn` and sends idempotent renewal alerts using the configured lead time (15 days by default). It also sends overdue next-bill verification alerts and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
 
 ---
 
@@ -41,10 +41,10 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 
 All components inherit the fail-closed security invariants (I1–I9) from `@whatsapp-agents/sdk` and `wa-mcp-gateway`:
 
-- **Invariant I7 — `ops` vs `negotiator` Split-Profile Isolation:** Discovery (`discount-research`) and invoice verification (`billcutter-verify`) run exclusively in the `ops` profile with **zero** outbound WhatsApp send capability. Outbound provider outreach (`billcutter-negotiate`) runs in a separate `negotiator` profile scoped to a single verified provider alias—preventing prompt injection in untrusted emails, PDFs, or promo banners from triggering WhatsApp messages.
+- **Invariant I7 — `ops` and `negotiator` Profile Isolation.** Discovery, verification, and owner-reviewed ledger updates use Billcutter's `read` and `propose` scopes in `ops`, which has no WhatsApp access. Outbound provider outreach uses the separate `negotiator` profile with read-only Billcutter access and a WhatsApp mandate scoped to a single verified provider alias. Keep email, invoice, and web discovery tools in `ops`.
 - **Zero-Credential Tripwire (`ERR_SENSITIVE_DATA_FORBIDDEN`) & Strict Anti-Homebanking Rule:** `billcutter-agent` inspects every write and rejects passwords, PINs, OTPs, CVVs, full 13–19 digit card PANs, or banking secrets with `ERR_SENSITIVE_DATA_FORBIDDEN` before touching SQLite (`wa-mcp-gateway` enforces `ERR_SECRET_TRIPWIRE` on outbound messages). Skills strictly forbid logging into authenticated homebanking portals or touching payment/transfer screens.
 - **Account Role Separation (`bot` vs `personal`, Invariant I8):** Recurring digests, renewal reminders, and `/status` control groups use a dedicated `bot` account by default. Provider negotiations that require your registered line use a `personal` account only under short-lived, single-alias, human-paced mandates with explicit risk warnings.
-- **Human-Approval Hard-Stops (`awaiting_human` & Zero `confirm` Tools, Invariant I2):** `billcutter-agent` registers **zero** confirmation or irreversible-cancellation MCP tools. Skills must pause in `awaiting_human` before any binding plan change, paid add-on, debit enrollment, or service cancellation, backed by `wa-mcp-gateway`'s `pending_approval` step-up inbox.
+- **Human-Approval Hard-Stops (`awaiting_human` and Zero `confirm` Tools, Invariant I2).** Pause before any binding plan change, paid add-on, debit enrollment, or service cancellation and hand the owner the `awaiting_human` update for `ops`. Billcutter exposes zero confirmation or irreversible-cancellation tools. WhatsApp step-up approvals run through the gateway's `pending_approval` inbox.
 - **Loopback-Only Domain MCP (Invariant I1):** `billcutter-agent` binds strictly to `127.0.0.1:8796` (exposing `/mcp` and `/healthz`), rejecting non-loopback `Host` and untrusted `Origin` headers with HTTP `403`.
 
 See [`SECURITY.md`](SECURITY.md) for the full threat model, vulnerability reporting process, and WhatsApp Terms of Service notice.
@@ -67,14 +67,18 @@ BILLCUTTER_HOST=127.0.0.1 BILLCUTTER_PORT=8796 \
   npx --workspace @billcutter/cost-saver-agent billcutter-cli serve
 ```
 
-3. Sync split profiles and portable skills to your AI client(s) with `@whatsapp-agents/mcp-sync` (`--with-skills`):
+3. Prepare separate `mcp-sync` config files for `ops` and `negotiator`. Point both Billcutter entries at `http://127.0.0.1:8796/mcp`. Give `ops-servers.json` the `read` and `propose` scopes with a proposal token. Give `negotiator-servers.json` the `read` scope with a read-only token, and configure the gateway mandate token for one verified provider alias. Build the linked `whatsapp-agents` checkout with `npm ci --ignore-scripts` and `npm run build`. Set `WA_AGENTS_DIR` to that checkout to preview each profile and its skills from the Billcutter directory.
 
 ```bash
-# Isolated ops profile (discovery + verification — zero WhatsApp send)
-npx mcp-sync --profile ops --client claude-desktop,opencode --with-skills --dry-run
+# Separate ops session for discovery, verification, and ledger writes
+node "$WA_AGENTS_DIR/packages/mcp-sync/dist/cli.js" --profile ops --config ./ops-servers.json \
+  --client claude-desktop,opencode --with-skills ./skills \
+  --skill discount-research --skill billcutter-verify --dry-run
 
-# Separate negotiator profile (bounded single-alias WhatsApp outreach)
-npx mcp-sync --profile negotiator --client claude-desktop,opencode --with-skills --dry-run
+# Separate negotiator session with a single approved provider alias
+node "$WA_AGENTS_DIR/packages/mcp-sync/dist/cli.js" --profile negotiator --config ./negotiator-servers.json \
+  --alias-scope "$BILLCUTTER_PROVIDER_ALIAS" --client claude-desktop,opencode \
+  --with-skills ./skills --skill billcutter-negotiate --dry-run
 ```
 
 After checking the preview, rerun the applicable `mcp-sync` command without `--dry-run` to apply the configuration.
@@ -113,13 +117,22 @@ curl -fsS http://127.0.0.1:8796/healthz
 | `read` | `billcutter_opportunity_list` | Query discovered promotions, card rebates, retention benchmarks, and competitor pricing offers (externally sourced text wrapped in `{ untrusted: true, text }`). |
 | `read` | `billcutter_case_list` | List open and historical `negotiation`, `fee_waiver`, `billing_claim`, and `product_cancellation` cases with channel transition history and `ticket_ref`. |
 | `read` | `billcutter_verification_list` | List pending, due, overdue, or completed post-negotiation next-bill verification tasks. |
-| `read` | `billcutter_savings_summary` | Return cumulative expected vs. verified monthly and annualized savings across providers. |
+| `read` | `billcutter_savings_summary` | Return verified monthly savings, 12-month run rates, and estimated open savings by currency. |
 | `read` | `schedule_status` | Inspect deterministic IANA-timezone schedule health, next fire times, and last delivery outcomes. |
 | `propose` | `billcutter_profile_upsert` | Create or update normalized zero-credential recurring service profiles (`ERR_SENSITIVE_DATA_FORBIDDEN` enforced). |
 | `propose` | `billcutter_opportunity_upsert` | Upsert deduplicated promotions, fee increases, and competitor anchors by source tier (`public_web`, `builtin_connector`, `browser_supervised`, `mail_readonly`, `manual`). |
-| `propose` | `billcutter_case_upsert` | Create or update savings cases across channels (`whatsapp`, `web_chat`, `formal_email`, `phone_human`), scheduling next-bill verification and T-15 renewal reminders on `accepted_by_user`. |
-| `propose` | `billcutter_verification_record` | Record `verified` or `discrepancy` outcomes for next-bill checks with actual billed tax-inclusive amount and sanitized evidence notes. |
+| `propose` | `billcutter_case_upsert` | Create or update savings cases and preserve channel history. Recording `accepted_by_user` creates a next-bill verification task if one does not exist. Renewal reminders read the profile's `discountExpiresOn`. |
+| `propose` | `billcutter_verification_record` | Record the observed tax-inclusive charge in the profile currency. The result is `verified` or `discrepancy_opened`, with a linked `planned` `billing_claim` on overcharge. |
 | `notify` | `billcutter_digest_enqueue` | Enqueue an idempotent renewal reminder, verification alert, or benefit digest to the configured Notification Sink. |
+
+Use `byCurrency` to compare amounts in the same currency. The summary returns zero for
+top-level amounts when the breakdown is empty and numeric totals for a single currency.
+With multiple currencies, all three top-level amounts and the digest's top-level
+`verifiedMonthlySavingsMinor` are `null`. Annualized fields project the verified monthly
+rate over 12 months, including when a discount is scheduled to expire sooner.
+A profile with bill verifications keeps its currency. Existing verification rows
+use the currency of their linked profile. Review legacy records whose profile
+currency changed before using their amounts.
 
 ---
 
@@ -130,7 +143,7 @@ Standard `SKILL.md` packages compatible with Claude Desktop, Claude Code, OpenCo
 | Skill | Path | Required Profile (I7) | Role |
 | --- | --- | --- | --- |
 | `discount-research` | [`skills/discount-research/SKILL.md`](skills/discount-research/SKILL.md) | `ops` (zero WhatsApp send) | 3-tier progressive discovery of recurring bills, fee increases, bank/card promos, and competitor pricing anchors. |
-| `billcutter-negotiate` | [`skills/billcutter-negotiate/SKILL.md`](skills/billcutter-negotiate/SKILL.md) | `negotiator` (bounded mandate) | 4-phase resilient WhatsApp Business Menu escalation, multi-channel pivot (`web_chat`, `formal_email`, `phone_human`), tactical counter-offer, and written-terms closure. |
+| `billcutter-negotiate` | [`skills/billcutter-negotiate/SKILL.md`](skills/billcutter-negotiate/SKILL.md) | `negotiator` (Billcutter read-only and single-alias mandate) | WhatsApp escalation, multi-channel pivot, counter-offer, and written terms. The owner records case updates in `ops`. |
 | `billcutter-verify` | [`skills/billcutter-verify/SKILL.md`](skills/billcutter-verify/SKILL.md) | `ops` (zero WhatsApp send) | Post-negotiation next-bill verification comparing new invoices/statements against promised terms and opening discrepancy `billing_claim` briefs. |
 
 ---

@@ -408,4 +408,60 @@ describe('Billcutter Domain MCP server', () => {
     expect(parsedEnvelope.message).not.toContain(LUHN_VALID_PAN);
     expect(store.listProfiles()).toHaveLength(0);
   });
+
+  it('reports mixed-currency savings through MCP and the digest without a combined amount', async () => {
+    const { store, server, sinks } = setupServer();
+    for (const [currency, monthlySavingsMinor] of [['ARS', 250_000], ['USD', 1_500]] as const) {
+      const { profile } = store.upsertProfile({
+        providerSlug: `provider-${currency.toLowerCase()}`,
+        country: 'AR',
+        category: 'isp',
+        planLabel: 'Example plan',
+        currency,
+        baselineMonthlyMinor: monthlySavingsMinor * 2,
+        currentMonthlyMinor: monthlySavingsMinor,
+      });
+      const { savingsCase } = store.upsertCase({
+        profileId: profile.id,
+        providerSlug: profile.providerSlug,
+        kind: 'negotiation',
+        channel: 'web_chat',
+        status: 'accepted_by_user',
+        achievedMonthlyMinor: monthlySavingsMinor,
+      });
+      store.recordBillVerification({ caseId: savingsCase.id, observedAmountMinor: monthlySavingsMinor });
+    }
+
+    const { url } = await server.start();
+    const savings = await postMcp(url, READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'billcutter_savings_summary', arguments: {} },
+    });
+    expect(savings.status).toBe(200);
+    expect(savings.json.result?.isError).not.toBe(true);
+    expect(savings.json.result?.structuredContent).toMatchObject({
+      verifiedMonthlySavingsMinor: null,
+      verifiedAnnualizedSavingsMinor: null,
+      estimatedOpenMonthlySavingsMinor: null,
+      byCurrency: [
+        { currency: 'ARS', verifiedMonthlySavingsMinor: 250_000, verifiedAnnualizedSavingsMinor: 3_000_000 },
+        { currency: 'USD', verifiedMonthlySavingsMinor: 1_500, verifiedAnnualizedSavingsMinor: 18_000 },
+      ],
+    });
+
+    const digest = await postMcp(url, NOTIFY_TOKEN, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'billcutter_digest_enqueue', arguments: { asOfDate: '2026-06-01' } },
+    });
+    expect(digest.status).toBe(200);
+    expect(digest.json.result?.isError).not.toBe(true);
+    const deliveredDigest = sinks.mcpPull?.getEvent('digest:2026-06-01');
+    expect(deliveredDigest?.metadata?.verifiedMonthlySavingsMinor).toBeNull();
+    expect(deliveredDigest?.body).toContain('ARS 2500.00/mo (12-month run rate: ARS 30000.00)');
+    expect(deliveredDigest?.body).toContain('USD 15.00/mo (12-month run rate: USD 180.00)');
+  });
 });

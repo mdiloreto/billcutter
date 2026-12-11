@@ -644,9 +644,9 @@ export async function dispatchConfiguredDigest(
   if (savingsSummary.byCurrency.length > 0) {
     const currencyLines = savingsSummary.byCurrency.map(
       (entry) =>
-        `${formatMinorAmount(entry.verifiedMonthlySavingsMinor, entry.currency)}/mo verified (${formatMinorAmount(entry.verifiedAnnualizedSavingsMinor, entry.currency)}/yr)`,
+        `${formatMinorAmount(entry.verifiedMonthlySavingsMinor, entry.currency)}/mo (12-month run rate: ${formatMinorAmount(entry.verifiedAnnualizedSavingsMinor, entry.currency)})`,
     );
-    lines.push(`Verified savings: ${currencyLines.join('; ')}`);
+    lines.push(`Verified monthly savings: ${currencyLines.join('; ')}`);
   }
 
   if (upcomingRenewals.length > 0) {

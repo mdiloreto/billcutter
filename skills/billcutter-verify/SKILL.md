@@ -32,8 +32,8 @@ This skill closes the accountability loop so negotiated savings are measured aga
   - `billcutter_profile_list` — inspect the tracked service baseline and renewal schedule.
   - `billcutter_savings_summary` — check cumulative verified vs. expected savings.
 - **Write (`propose` scope)**:
-  - `billcutter_verification_record` — record the verification result (`verified` or `discrepancy`), actual billed tax-inclusive amount, billing date, and sanitized evidence summary.
-  - `billcutter_case_upsert` — when a discrepancy is confirmed, create a `planned` `billing_claim` case linked to the original `ticket_ref`/`gestionId` ready for the owner's separate negotiation session.
+  - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. The tool returns the outcome from comparing the observed and promised amounts.
+  - `billcutter_case_upsert` — enrich the returned claim by its `id`. Create a manual claim only when the evidence shows a discrepancy the amount comparison cannot detect.
   - `billcutter_profile_upsert` — update the verified recurring tax-inclusive monthly fee and expiry date when confirmed.
 
 ## Verification Workflow
@@ -68,22 +68,25 @@ Extract **only** sanitized billing facts from the statement:
 
 Evaluate the billed amount against the accepted case record:
 
-1. **Exact Match / Within Expected Tax Rounding (`verified`)**:
+1. **Promised terms reflected in an amount at or below the expected charge (`verified`)**:
    - The promised discount, `$0` fee waiver, or cancellation is reflected cleanly on the statement and no existing bundle credit was silently dropped.
-   - Call `billcutter_verification_record` with outcome `verified`, actual tax-inclusive amount, billing period, and concise sanitized notes.
+   - Call `billcutter_verification_record` with the verification ID, tax-inclusive observed amount in minor units, and currency. Keep the billing period and a sanitized evidence reference in the owner’s private evidence record.
    - Update `billcutter_profile_upsert` if needed so the verified monthly cost and expiry date stay accurate for T-15 renewal reminders.
-2. **Overcharge, Missing Discount, or Uncancelled Fee (`discrepancy`)**:
-   - The billed amount exceeds the promised final tax-inclusive total, the `$0` waiver is missing, an existing bundle credit disappeared, or a cancelled product was charged again.
-   - Call `billcutter_verification_record` with outcome `discrepancy`, actual billed amount, promised amount, exact delta, and sanitized line-item notes.
-   - Call `billcutter_case_upsert` to open a `planned` `billing_claim` case containing:
+2. **Overcharge (`discrepancy_opened`)**:
+   - The amount attributable to the same service and billing period exceeds the promised tax-inclusive total.
+   - Call `billcutter_verification_record` with the same fields and optional sanitized `notes`. Use the `followupCase` returned by the tool.
+   - If more context is needed, update the returned `planned` `billing_claim` by its existing case ID. Preserve its provider, profile, kind, channel, and exact `estimatedMonthlySavingsMinor`. Append context to its existing `terms.text`, including:
      - Reference to the original written `ticket_ref` / `gestionId` and acceptance date.
      - Promised tax-inclusive amount vs. actual billed amount and exact overcharge delta to refund/credit.
      - Recommended provider escalation channel from `playbooks/<country>/<provider>.md` (e.g., WhatsApp retention/billing desk, supervised `web_chat`, or `formal_email` citing consumer-protection rules).
+
+3. **Terms differ while the total is at or below the expected amount**:
+   - Keep the original verification pending and explain the mismatch to the owner. If appropriate, create a separate planned claim in `ops` with the original ticket reference and sanitized evidence. The amount comparison would otherwise mark it verified.
 
 ### Step 4 — Present Verification Report & Claim Brief to Owner
 
 Provide a concise summary to the owner:
 
-- **Verified cases**: provider, promised vs. billed tax-inclusive amount, confirmed monthly/annual savings, and next T-15 renewal check date.
+- **Verified cases**: provider, promised vs. billed tax-inclusive amount, confirmed billing-period savings in the invoice currency, and the next T-15 renewal check date when expiry is known. Label any annualized figure as a projection.
 - **Discrepancy cases (`billing_claim` brief)**: provider, original `ticket_ref`/`gestionId`, promised vs. actual billed amount, exact refund/credit owed, and a ready-to-use claim summary.
 - **Explicit profile handoff reminder**: Remind the owner that `billcutter-verify` runs in `ops` (zero WhatsApp send capability) and that executing any outbound discrepancy claim takes place in a separate, explicitly authorized `negotiator` session using `billcutter-negotiate` (or by manually sending the prepared formal email).

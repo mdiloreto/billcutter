@@ -71,9 +71,9 @@ function buildStatusText(
   if (summary.byCurrency.length > 0) {
     const savingsParts = summary.byCurrency.map(
       (entry) =>
-        `${formatMinorAmount(entry.verifiedMonthlySavingsMinor, entry.currency)}/mo (${formatMinorAmount(entry.verifiedAnnualizedSavingsMinor, entry.currency)}/yr)`,
+        `${formatMinorAmount(entry.verifiedMonthlySavingsMinor, entry.currency)}/mo (12-month run rate: ${formatMinorAmount(entry.verifiedAnnualizedSavingsMinor, entry.currency)})`,
     );
-    lines.push(`Verified savings: ${savingsParts.join('; ')}`);
+    lines.push(`Verified monthly savings: ${savingsParts.join('; ')}`);
   } else {
     lines.push('Verified savings: none recorded yet.');
   }

@@ -229,9 +229,9 @@ export const CurrencySavingsBreakdownSchema = z.strictObject({
 export type CurrencySavingsBreakdown = z.infer<typeof CurrencySavingsBreakdownSchema>;
 
 export const SavingsSummarySchema = z.strictObject({
-  verifiedMonthlySavingsMinor: z.number().int().min(0),
-  verifiedAnnualizedSavingsMinor: z.number().int().min(0),
-  estimatedOpenMonthlySavingsMinor: z.number().int().min(0),
+  verifiedMonthlySavingsMinor: z.number().int().min(0).nullable(),
+  verifiedAnnualizedSavingsMinor: z.number().int().min(0).nullable(),
+  estimatedOpenMonthlySavingsMinor: z.number().int().min(0).nullable(),
   profileCount: z.number().int().min(0),
   activeOpportunityCount: z.number().int().min(0),
   openCaseCount: z.number().int().min(0),
@@ -801,6 +801,12 @@ export function createBillcutterStore(
   const stmtGetAnyVerificationByCase = db.prepare(
     `SELECT * FROM bill_verifications WHERE case_id = ? ORDER BY expected_check_date DESC LIMIT 1`,
   );
+  const stmtFindVerificationByProfile = db.prepare(
+    `SELECT 1
+     FROM cases JOIN bill_verifications ON bill_verifications.case_id = cases.id
+     WHERE cases.profile_id = ?
+     LIMIT 1`,
+  );
   const stmtInsertVerification = db.prepare(
     `INSERT INTO bill_verifications
        (id, case_id, expected_check_date, expected_amount_minor, observed_amount_minor,
@@ -896,6 +902,16 @@ export function createBillcutterStore(
         }
 
         if (existing !== null) {
+          // Verification rows use the currency of their linked profile.
+          if (
+            currency !== existing.currency.trim().toUpperCase() &&
+            stmtFindVerificationByProfile.get(existing.id) !== undefined
+          ) {
+            throw new AgentSdkError(
+              'ERR_VALIDATION',
+              'Cannot change the currency of a service profile with bill verifications',
+            );
+          }
           stmtUpdateProfile.run(
             providerSlug,
             country,
@@ -1110,6 +1126,23 @@ export function createBillcutterStore(
         const linkedProfile = profileId !== null ? getProfileById(profileId) : null;
         if (profileId !== null && linkedProfile === null) {
           throw new AgentSdkError('ERR_NOT_FOUND', `Service profile '${profileId}' not found`);
+        }
+        if (
+          existing !== null &&
+          profileId !== existing.profileId &&
+          stmtGetAnyVerificationByCase.get(existing.id) !== undefined
+        ) {
+          const previousProfile =
+            existing.profileId !== null ? getProfileById(existing.profileId) : null;
+          if (
+            previousProfile === null ||
+            previousProfile.currency.trim().toUpperCase() !== linkedProfile?.currency.trim().toUpperCase()
+          ) {
+            throw new AgentSdkError(
+              'ERR_VALIDATION',
+              'A case with a bill verification can only move between profiles in the same currency',
+            );
+          }
         }
 
         const status: CaseStatus = input.status ?? existing?.status ?? 'planned';
@@ -1397,6 +1430,18 @@ export function createBillcutterStore(
 
         const linkedProfile =
           parentCase.profileId !== null ? getProfileById(parentCase.profileId) : null;
+        const profileCurrency = linkedProfile?.currency.trim().toUpperCase();
+        const observedCurrency = input.currency?.trim().toUpperCase();
+        if (
+          profileCurrency !== undefined &&
+          observedCurrency !== undefined &&
+          observedCurrency !== profileCurrency
+        ) {
+          throw new AgentSdkError(
+            'ERR_VALIDATION',
+            'Bill verification currency must match the linked profile currency',
+          );
+        }
 
         const observed = Math.trunc(input.observedAmountMinor);
         const expected = verification.expectedAmountMinor;
@@ -1494,7 +1539,7 @@ export function createBillcutterStore(
         if (existingEventRaw !== undefined) {
           savingsEvent = mapSavingsEventRow(existingEventRaw);
         } else {
-          const currency = (input.currency ?? linkedProfile?.currency ?? 'USD').trim().toUpperCase();
+          const currency = observedCurrency ?? profileCurrency ?? 'USD';
           const realizedMonthlySavings =
             linkedProfile !== null
               ? Math.max(0, linkedProfile.baselineMonthlyMinor - observed)
@@ -1612,15 +1657,11 @@ export function createBillcutterStore(
         }
       }
 
-      let verifiedMonthlySavingsMinor = 0;
-      let estimatedOpenMonthlySavingsMinor = 0;
       const byCurrency: CurrencySavingsBreakdown[] = [];
 
       for (const [currency, entry] of [...currencyMap.entries()].sort((a, b) =>
         a[0].localeCompare(b[0]),
       )) {
-        verifiedMonthlySavingsMinor += entry.verifiedMonthly;
-        estimatedOpenMonthlySavingsMinor += entry.estimatedOpenMonthly;
         byCurrency.push({
           currency,
           verifiedMonthlySavingsMinor: entry.verifiedMonthly,
@@ -1630,10 +1671,18 @@ export function createBillcutterStore(
         });
       }
 
+      const hasMixedCurrencies = byCurrency.length > 1;
+      const [firstCurrency] = byCurrency;
       return {
-        verifiedMonthlySavingsMinor,
-        verifiedAnnualizedSavingsMinor: verifiedMonthlySavingsMinor * 12,
-        estimatedOpenMonthlySavingsMinor,
+        verifiedMonthlySavingsMinor: hasMixedCurrencies
+          ? null
+          : (firstCurrency?.verifiedMonthlySavingsMinor ?? 0),
+        verifiedAnnualizedSavingsMinor: hasMixedCurrencies
+          ? null
+          : (firstCurrency?.verifiedAnnualizedSavingsMinor ?? 0),
+        estimatedOpenMonthlySavingsMinor: hasMixedCurrencies
+          ? null
+          : (firstCurrency?.estimatedOpenMonthlySavingsMinor ?? 0),
         profileCount: asNumber(profileCountRow.cnt, 'cnt'),
         activeOpportunityCount: asNumber(activeOppRow.cnt, 'cnt'),
         openCaseCount: asNumber(openCaseRow.cnt, 'cnt'),
