@@ -30,8 +30,34 @@
 
 Build the checkout with `npm ci --ignore-scripts` and `npm run build` before installing a task. The digest uses `data/billcutter.sqlite` relative to its working directory by default. If the ledger lives elsewhere, configure `BILLCUTTER_DB_PATH` in the task's launch environment. The scheduler process needs write access to the ledger and must run separately from a server using that same database.
 
-- **Windows.** Save the XML as UTF-8. Set `Command` to the absolute path to `node.exe` and `WorkingDirectory` to the checkout. The template defaults to `%USERPROFILE%\billcutter`. Register it under the account that should run it with `schtasks /Create /TN "BillcutterDigest" /XML billcutter-digest.xml`. The interactive principal runs while that account is signed in.
 - **macOS.** Fill the plist placeholders with absolute paths and create the configured log directory. From the user's graphical session, load the rendered LaunchAgent with `launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/dev.whatsapp-agents.billcutter-digest.plist`.
+
+### Windows Task Scheduler
+
+From the built checkout in PowerShell, create a UTF-16LE import file with a byte-order mark. This sets the absolute Node and checkout paths and assigns the interactive task to the current Windows account. The task runs while that account is signed in.
+
+```powershell
+$task = [System.Xml.XmlDocument]::new()
+$task.Load((Resolve-Path 'templates/schedules/windows-task-scheduler/billcutter-digest.xml').Path)
+$names = [System.Xml.XmlNamespaceManager]::new($task.NameTable)
+$names.AddNamespace('task', $task.DocumentElement.NamespaceURI)
+$task.SelectSingleNode('//task:Exec/task:Command', $names).InnerText = node -p 'process.execPath'
+$task.SelectSingleNode('//task:Exec/task:WorkingDirectory', $names).InnerText = (Get-Location).Path
+$principal = $task.SelectSingleNode('//task:Principal', $names)
+$user = $task.CreateElement('UserId', $task.DocumentElement.NamespaceURI)
+$user.InnerText = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+[void]$principal.PrependChild($user)
+$task.FirstChild.Encoding = 'UTF-16'
+$importPath = Join-Path ([IO.Path]::GetTempPath()) "billcutter-digest-$PID.xml"
+$encoding = [System.Text.UnicodeEncoding]::new($false, $true, $true)
+[IO.File]::WriteAllText($importPath, $task.OuterXml, $encoding)
+try {
+    schtasks.exe /Create /TN "BillcutterDigest" /XML $importPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not install the Billcutter digest task' }
+} finally {
+    Remove-Item -LiteralPath $importPath
+}
+```
 
 ## Validation
 

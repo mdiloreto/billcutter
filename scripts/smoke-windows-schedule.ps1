@@ -30,7 +30,17 @@ $name = "Billcutter-QA-$([Guid]::NewGuid().ToString('N'))"
 $rendered = Join-Path ([IO.Path]::GetTempPath()) "$name.xml"
 $registered = $false
 try {
-    $task.Save($rendered)
+    $task.FirstChild.Encoding = 'UTF-16'
+    $importEncoding = [System.Text.UnicodeEncoding]::new($false, $true, $true)
+    [IO.File]::WriteAllText($rendered, $task.OuterXml, $importEncoding)
+    $header = [BitConverter]::ToString([IO.File]::ReadAllBytes($rendered), 0, 4)
+    if ($header -ne 'FF-FE-3C-00') { throw "Invalid UTF-16LE import header: $header" }
+    $parsedImport = [System.Xml.XmlDocument]::new()
+    $parsedImport.Load($rendered)
+    if ($parsedImport.FirstChild.Encoding -ne 'UTF-16' -or $parsedImport.DocumentElement.LocalName -ne 'Task') {
+        throw 'Invalid Task Scheduler import declaration or root'
+    }
+    Write-Output "Task Scheduler import bytes $header, declaration $($parsedImport.FirstChild.Encoding)"
     & schtasks.exe /Create /TN $name /XML $rendered
     if ($LASTEXITCODE -ne 0) { throw 'Task Scheduler rejected the rendered template' }
     $registered = $true
@@ -61,14 +71,20 @@ console.log('Task Scheduler ran Billcutter. Result 0, persisted digest', digest.
 '@ | & $node --input-type=module - $database
     if ($LASTEXITCODE -ne 0) { throw 'Could not verify the test ledger' }
 } finally {
-    if ($registered) {
-        if ((Get-ScheduledTask -TaskPath '\' -TaskName $name).State -in @('Running', 'Queued')) {
-            Stop-ScheduledTask -TaskPath '\' -TaskName $name
+    try {
+        if ($registered) {
+            try {
+                if ((Get-ScheduledTask -TaskPath '\' -TaskName $name).State -in @('Running', 'Queued')) {
+                    Stop-ScheduledTask -TaskPath '\' -TaskName $name
+                }
+            } finally {
+                Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false
+                if (Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue) {
+                    throw 'The test task is still registered'
+                }
+            }
         }
-        Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false
-        if (Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue) {
-            throw 'The test task is still registered'
-        }
+    } finally {
+        if (Test-Path -LiteralPath $rendered) { Remove-Item -LiteralPath $rendered }
     }
-    if (Test-Path -LiteralPath $rendered) { Remove-Item -LiteralPath $rendered }
 }
