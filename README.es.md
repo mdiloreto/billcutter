@@ -1,0 +1,47 @@
+# Billcutter
+
+[Read in English](README.md)
+
+**Paga menos por los servicios que ya usas.** Billcutter es un agente de código abierto que te ayuda a encontrar promociones, negociar descuentos, pedir que te eximan de comisiones y reclamar cobros incorrectos. Úsalo para revisar tus gastos recurrentes de internet, telefonía, tarjetas, servicios del hogar, seguros y suscripciones.
+
+## Del descuento prometido al ahorro real
+
+1. **Encuentra oportunidades.** Registra tus gastos recurrentes, detecta aumentos y compara promociones y precios de otros proveedores.
+2. **Negocia con tu proveedor.** Usa guías de atención por WhatsApp y, según el proveedor, continúa por chat web, correo o teléfono. Guarda las condiciones por escrito y el número de caso.
+3. **Revisa la próxima factura.** Compara el importe cobrado con lo acordado, incluidos los impuestos. Si hay una diferencia, Billcutter prepara un reclamo.
+4. **Recibe un aviso antes del vencimiento.** El programador local te recuerda renovar los descuentos con 15 días de anticipación por defecto y lleva el seguimiento del ahorro esperado y verificado.
+
+El agente guarda el seguimiento en SQLite en tu equipo. Puedes usar tu cliente de IA compatible sin configurar una clave de API de un modelo. El programador local funciona sin consumir tokens. Tú apruebas los cambios de plan, las cancelaciones y otros compromisos. Billcutter bloquea el registro de contraseñas, códigos de verificación y números completos de tarjeta.
+
+## Guías de atención en Latinoamérica
+
+Las guías proporcionan rutas de atención, frases para pedir una revisión del precio o de las comisiones y canales alternativos.
+
+| País | Guías disponibles |
+| --- | --- |
+| Argentina | [Movistar](playbooks/ar/movistar.md), [Galicia](playbooks/ar/galicia.md), [Santander](playbooks/ar/santander.md), [Comafi](playbooks/ar/comafi.md) e [ICBC](playbooks/ar/icbc.md) |
+| Uruguay | [Itaú](playbooks/uy/itau-uy.md) |
+
+## Prueba el agente local
+
+Con Node.js 24 o posterior, ejecuta estos comandos desde el repositorio.
+
+```bash
+npm ci --ignore-scripts
+npm run build
+node apps/cost-saver-agent/dist/cli.js serve
+```
+
+Comprueba que el agente responde en tu equipo.
+
+```bash
+curl -fsS http://127.0.0.1:8796/healthz
+```
+
+Para conectar WhatsApp y sincronizar las habilidades con tu cliente de IA, sigue la [configuración completa en inglés](README.md#quickstart). Consulta también la [política de seguridad](SECURITY.md).
+
+## Suma un proveedor de tu país
+
+¿Conoces una forma de conseguir un descuento o reclamar un cobro con un proveedor local? Comparte el canal oficial de atención, los pasos del menú y qué decir para llegar a la persona indicada. Usa la [plantilla de guías](playbooks/TEMPLATE.md) y sigue las [instrucciones para contribuir](CONTRIBUTING.md). Usa ejemplos sin datos personales.
+
+Billcutter se publica bajo la [licencia MIT](LICENSE).

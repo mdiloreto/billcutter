@@ -1,5 +1,7 @@
 # billcutter
 
+[Español (Latinoamérica)](README.es.md)
+
 Open-source recurring-bill negotiation, fee-waiver, billing-claim, and promotion-discovery agent built on [`@whatsapp-agents/sdk`](https://github.com/mdiloreto/whatsapp-agents) and [`wa-mcp-gateway`](https://github.com/mdiloreto/wa-mcp-gateway) V1.2.
 
 `billcutter` combines a deterministic, zero-LLM-token local Node.js domain agent (`@billcutter/cost-saver-agent`), a portable cross-client `SKILL.md` pack (for Claude Desktop, Claude Code, OpenCode, Codex CLI, Cursor, Gemini CLI, and Hermes), and declarative zero-PII community playbooks so you can cut recurring telecom, bank, utility, insurance, and subscription bills using your existing AI subscription—with zero custom LLM API keys and strict fail-closed security guardrails.
