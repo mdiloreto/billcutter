@@ -19,22 +19,22 @@ hardStops:
   - "Never accept a binding fee waiver with new paid products, package downgrade, card closure, or account cancellation without explicit owner approval"
   - "Always state 'solo consulta, no aplicar cambios todavía' before owner confirmation"
   - "Never lie if directly asked whether an automated assistant is helping draft messages"
-lastVerified: "2026-12-09"
+lastVerified: "2026-12-11"
 ---
 
 # Banco Galicia — Maintenance Fee Waiver & Unbundling Playbook
 
-Covers maintenance-fee (`mantenimiento de paquete / cuenta`) retention and package-downgrade comparisons via `<OFFICIAL_VERIFIED_CHANNEL>` (automated assistant `Gala` + human advisor handoff). Because bank support correlates with the customer's registered phone, use `recommendedAccountRole: personal` under a short-lived, single-alias, rate-paced mandate.
+Covers maintenance-fee (`mantenimiento de paquete / cuenta`) reviews and package-downgrade comparisons. Galicia lists Gala on WhatsApp and phone support as available 24/7. Ask for a human advisor if the visible channel offers a handoff. [Galicia contact channels](https://www.galicia.ar/personas/contactanos)
 
 ## Menu Navigation
 
-- Initiate contact during human advisor business hours (`Mon–Fri 08:00–20:00 America/Argentina/Buenos_Aires`), even though `Gala` responds 24/7.
+- Use the playbook window of weekdays 08:00–20:00 Buenos Aires time for a conservative contact attempt. Confirm package-advisor availability with the selected channel.
 - When `Gala` presents interactive WhatsApp menus (`buttons` or `list`), use `wa_menu_reply` while fresh; if expired or `ERR_UNSUPPORTED_OPERATION`, fall back deterministically to `wa_send_text` with the matching menu label and a fresh idempotency key.
-- **Bypassing the Online Banking redirect loop**: `Gala` frequently replies with links telling the customer to check package fees or request changes inside Online Banking / App Galicia. Do **not** follow authenticated Online Banking links. Reply concisely that you need a human advisor in chat to quote written maintenance-fee waiver options or unbundling impact before making any decision.
+- If Gala directs the owner to Online Banking or App Galicia, ask once if a human advisor can provide a written quote. Keep any authenticated session with the owner and hand off to phone support if chat cannot resolve the inquiry.
 
 ## Human Escalation Tactics
 
-- Use clear, polite escalation phrases in Spanish designed to exit `Gala`'s self-service redirect loop:
+- If the automated channel offers a transfer, use clear, polite escalation phrases in Spanish.
   - `"Necesito hablar con un asesor humano sobre la bonificación de mantenimiento de mi paquete."`
   - `"No puedo resolver esto desde el enlace automático; por favor derivarme con un asesor comercial / de paquetes."`
   - `"Quiero consultar en forma escrita por bonificación 100% de mantenimiento o alternativas de downgrade/desagrupación de paquete antes de decidir."`
@@ -53,7 +53,7 @@ Covers maintenance-fee (`mantenimiento de paquete / cuenta`) retention and packa
 
 ## Written-Terms Checklist
 
-Before escalating an offer to the owner for approval, capture in writing and log via `billcutter_case_upsert`:
+Capture the terms in writing and give the owner a sanitized summary to record with `billcutter_case_upsert` in a separate `ops` session.
 
 - [ ] Written case / management number (`<CASE_NUMBER>`). If issued only after application, tell the owner before approval and request it with written confirmation after approved acceptance.
 - [ ] Exact final monthly maintenance fee **including VAT and all taxes** (both current fee and proposed waived/downgraded fee)

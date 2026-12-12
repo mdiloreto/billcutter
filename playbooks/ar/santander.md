@@ -19,29 +19,29 @@ hardStops:
   - "Never log into Online Banking or share Clave Santander, Token, OTPs, CVVs, card numbers, or selfies"
   - "Never accept a binding fee waiver with new paid products, package downgrade, or cancellation without explicit owner approval"
   - "Never lie if directly asked whether an automated assistant is helping draft messages"
-lastVerified: "2026-12-09"
+lastVerified: "2026-12-11"
 ---
 
-# Banco Santander Argentina — Verified Channel & Tier-Specialist Retention Playbook
+# Banco Santander Argentina — Package Fees and SuperLínea Playbook
 
-Covers account/package maintenance fee waiver and tier-review negotiations with Banco Santander Argentina via `<OFFICIAL_VERIFIED_CHANNEL>`. Due to bank impersonation risks, official green-checkmark verification is strictly mandatory before the first message.
+Covers account and package maintenance fees. Santander publishes Santi as a 24/7 assistant that can route requests to a chat advisor or account executive. It publishes phone advice via SuperLínea on weekdays from 08:00 to 21:00, excluding holidays. [Santi assistant](https://ayuda.santander.com.ar/2M2UQNCF7S-1/article/56D046OAYP-quien-es-santi-asistente-virtual-que-podes-consultarle/) · [Claims and support channels](https://ayuda.santander.com.ar/WTJPOJDZXW-1/article/POLZZGN358-por-que-canales-puedo-hacer-reclamo-consulta/)
 
 ## Menu Navigation
 
-- **Pre-flight channel check**: Pause before sending anything unless the owner has explicitly verified the official green checkmark for `<OFFICIAL_VERIFIED_CHANNEL>` in `wa-mcp-gateway` alias metadata.
-- Initiate contact during weekday business hours (`Mon–Fri 08:00–20:00 America/Argentina/Buenos_Aires`) when tier/package human specialists are active.
+- Before sending anything, have the owner confirm that the gateway alias matches Santander’s official WhatsApp channel and verify its badge.
+- Use the conservative playbook window of 08:00–20:00 on weekdays for WhatsApp. Check whether a package advisor is available if Santi offers a chat transfer. SuperLínea publishes separate hours for phone advice.
 - When the automated assistant sends interactive `buttons` or `list` menus, attempt `wa_menu_reply` first; if the menu expires or returns `ERR_UNSUPPORTED_OPERATION`, send the matching visible option label via `wa_send_text` with a fresh idempotency key and record the fallback.
 - If the bot resets after an idle timeout, re-enter with a brief single-line intent mentioning package maintenance fee review (`bonificación de mantenimiento de cuenta / paquete`).
 
 ## Human Escalation Tactics
 
-- **Handling bot redirects to `Superlínea`**: The automated assistant frequently deflects package-fee or retention questions by telling customers to call `Superlínea`. Politely push back in chat during business hours before accepting a phone fallback:
+- If Santi directs the owner to SuperLínea, ask if a package advisor is available in the current chat before moving to the phone.
   - `"Necesito gestionar por escrito la revisión o bonificación del mantenimiento de mi paquete con un asesor humano."`
   - `"Antes de llamar a Superlínea, ¿podés derivarme con un especialista de paquetes / cuentas para conocer las opciones vigentes por este medio?"`
   - `"Por favor transferirme con un asesor humano del segmento correspondiente para revisar costos de mantenimiento y alternativas."`
 - **Persistence loop for specialist/tier advisor routing**: If routed into a waiting queue for a segment/tier advisor, run paced, business-hours-only check-ins within mandate rolling rate limits to prevent session timeout.
 - The instant a named human advisor or tier specialist replies, **stop automated persistence immediately**, notify the owner, and continue interactively.
-- If WhatsApp cannot reach a specialist, request a written `<CASE_NUMBER>` if available and hand off to the owner. A previously successful route in the official web chat was `Atención personalizada → Promociones`, then asking the first advisor for a transfer to the team that handles package fee waivers. The owner handles sign-in and relays turns from authenticated banking. Use `Superlínea` if the written route is unavailable.
+- If WhatsApp cannot reach a specialist, request a written `<CASE_NUMBER>` if available and hand off to the owner. If the official chat shows `Atención personalizada → Promociones`, ask the advisor which team handles package maintenance fees. The owner handles sign-in and relays turns from authenticated banking. Use `Superlínea` if the written route is unavailable.
 - If shown a retention offer in a cancellation flow, record it as a quote. Ask the specialist directly for a better waiver and pause before any action that could cancel or change the package.
 
 ## Negotiation Anchors

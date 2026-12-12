@@ -30,7 +30,7 @@ Layer 3: billcutter            (This repo: cost-saver-agent, portable SKILL.md p
 
 `billcutter` closes the full accountability loop across recurring bills and promotions:
 
-1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 scoped read-only `gwscli`, Outlook CLI, or IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
+1. **Discover (`discount-research` — `ops` profile):** Progressive 3-tier discovery (Tier 0 manual bills/public web, Tier 1 built-in AI app connectors/supervised read-only browser, Tier 2 local Gmail or Outlook CLI, or scoped read-only IMAP) collects recurring costs, fee increases, bank/card promos, and competitor retention anchors into `billcutter-agent`.
 2. **Negotiate / Pivot (`billcutter-negotiate` — `negotiator` profile):** Navigate WhatsApp Business Menus, answer queue keep-alives within a bounded mandate, and pivot to `web_chat`, `formal_email`, or `phone_human` if the bot cannot escalate. Capture the written terms and `<CASE_NUMBER>` and hand sanitized case updates to the owner for recording in a separate `ops` session.
 3. **Verify Next Bill (`billcutter-verify` — `ops` profile):** Compare the next invoice with the promised tax-inclusive amount and written terms. Recording an overcharge opens a linked `planned` `billing_claim`. For a terms mismatch without an overcharge, the verification stays pending for review in `ops`.
 4. **Renew T-15d (`billcutter-agent` IANA Scheduler — zero LLM tokens):** The local SQLite scheduler reads the profile's `discountExpiresOn` and sends idempotent renewal alerts using the configured lead time (15 days by default). It also sends overdue next-bill verification alerts and optional weekly card/bank benefit digests to your configured Notification Sinks (`whatsapp-group`, `whatsapp-dm`, `mcp-pull`, `ics-calendar`).
@@ -58,6 +58,8 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model, vulnerability report
 ## Quickstart
 
 Before starting the agent with either option, run `export BILLCUTTER_READ_TOKEN="$(openssl rand -hex 32)"` in the same shell to generate a local read-only MCP token. Configure the required scope tokens before connecting MCP clients.
+
+For CLI deployments that set `WA_GATEWAY_URL`, use a reactive gateway token with an explicit read alias scope. When you set `BILLCUTTER_PULL_ALIAS_IDS`, the token's read aliases must match that comma-separated set exactly. The CLI checks the scope before serving MCP or starting gateway loops.
 
 ### Option A — Desktop Tier 1 via Control Center & `mcp-sync`
 
@@ -114,6 +116,43 @@ Verify liveness on loopback from another terminal:
 ```bash
 curl -fsS http://127.0.0.1:8796/healthz
 ```
+
+### Read a dedicated Gmail billing label locally
+
+On Linux, create a user label such as `Billing Receipts` in Gmail and apply it to the messages you want to read. Billcutter uses an installed Google Workspace CLI and a dedicated configuration directory outside your regular `~/.config` or `$XDG_CONFIG_HOME`. The command has been tested against the output format of `gwscli` 1.0.6. [Google Workspace CLI setup guide](https://developers.google.com/workspace/guides/workspace-cli)
+
+Set up the separate profile interactively. Use the absolute path of your installed `gwscli`. For an empty profile, enable `gmail.googleapis.com` and `gmailmcp.googleapis.com` in your Google Cloud project and download an OAuth Desktop app client with **Use this client for an AI-powered agent** selected. Register it in the dedicated directory, then approve only the read scopes requested by the four Gmail commands. [Google Workspace CLI manual setup](https://developers.google.com/workspace/guides/workspace-cli#manual-setup)
+
+```bash
+export BILLCUTTER_GWSCLI_BIN=/absolute/path/to/gwscli
+export BILLCUTTER_GWSCLI_CONFIG_HOME="$HOME/.local/state/billcutter/gwscli-config"
+install -d -m 700 "$BILLCUTTER_GWSCLI_CONFIG_HOME"
+
+XDG_CONFIG_HOME="$BILLCUTTER_GWSCLI_CONFIG_HOME" \
+  "$BILLCUTTER_GWSCLI_BIN" auth setup --oauth_client_file=/path/to/downloaded-desktop-client.json
+
+XDG_CONFIG_HOME="$BILLCUTTER_GWSCLI_CONFIG_HOME" \
+  "$BILLCUTTER_GWSCLI_BIN" auth login \
+    "gmail list_labels" "gmail search_threads" "gmail get_thread" "gmail get_message"
+
+XDG_CONFIG_HOME="$BILLCUTTER_GWSCLI_CONFIG_HOME" \
+  "$BILLCUTTER_GWSCLI_BIN" auth status
+```
+
+The profile must report `gmail.labels.readonly` and `gmail.messages.readonly`. Billcutter also allows `userinfo.email` and `userinfo.profile` and rejects any other grants before reading Gmail. Use supervised discovery if the dedicated OAuth client receives additional grants. Google's read grants cover the mailbox. Google supplies routing metadata for other messages in matching conversations. Billcutter discards messages outside the requested label and date window, and fetches individual bodies only after verifying membership. [Google Workspace CLI authorization](https://developers.google.com/workspace/guides/workspace-cli#sign-in-to-services) · [Gmail thread metadata](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/get_thread)
+
+During a read, `gwscli` may refresh tokens in the dedicated profile's cache. Set up credentials and sign in interactively using the commands above. Billcutter checks the granted scopes before reading Gmail and again before printing results. Its reads use the dedicated profile exclusively. [Google Workspace CLI token refresh](https://developers.google.com/workspace/guides/workspace-cli#sign-in-to-services)
+
+After building the CLI, pass the exact, case-sensitive label name as shown in Gmail.
+
+```bash
+node apps/cost-saver-agent/dist/cli.js gmail \
+  --label 'Billing Receipts' --since 2026-12-01 --limit 25
+```
+
+The window starts at midnight UTC on `--since` and ends just before the run began, at whole-second precision. Billcutter verifies message metadata and sorts newest first, with the message ID breaking ties. It returns up to 25 messages by default (maximum 100). Add `--bodies` to fetch plain text, subject and attachment presence for the selected messages. Sender, subject and body are wrapped as untrusted text. A field marked `truncated` reached the local text cap. Keep saved output private and outside the checkout.
+
+The numeric `matchedMessageCount` counts every eligible message found in Google's results before applying the output limit. JSON status `complete` includes all of those messages. `limited` means the output cap excluded some eligible messages. Gmail search excludes drafts and normally excludes trash. Google may also filter messages, including spam or confidential content, without counting them in the response. Mailbox changes during pagination can affect the results. Reported omissions, incomplete metadata or a search that exceeds its work budget cause a nonzero exit with no partial JSON. [Gmail search coverage](https://developers.google.com/workspace/gmail/api/reference/mcp/tools_list/search_threads)
 
 ### Read a dedicated Outlook billing folder locally
 
@@ -228,16 +267,16 @@ Standard `SKILL.md` packages compatible with Claude Desktop, Claude Code, OpenCo
 
 ## Community Playbooks (`playbooks/`)
 
-Provider menus, business hours, local-language escalation scripts, and fallback channels live in declarative Markdown files with validated YAML frontmatter—completely decoupled from TypeScript code:
+The Markdown playbooks link to public sources for contact channels and include suggested escalation scripts. In these guides, `lastVerified` dates the public-source review. Follow the options shown in the live menu and confirm availability for the service or package before outreach. If a provider uses a claim form, the owner files it and passes the filing details and reference to the separate `ops` session.
 
 | Country | Provider | Playbook | Primary Routing |
 | --- | --- | --- | --- |
-| `ar` | Movistar Argentina | [`playbooks/ar/movistar.md`](playbooks/ar/movistar.md) | Verified WhatsApp Business Menu + human retention escalation |
-| `ar` | Banco Galicia | [`playbooks/ar/galicia.md`](playbooks/ar/galicia.md) | Verified WhatsApp Business Menu + fee-waiver retention desk |
-| `ar` | Banco Santander Argentina | [`playbooks/ar/santander.md`](playbooks/ar/santander.md) | Verified WhatsApp + tier-specialist pushback / `Superlínea` pivot |
-| `ar` | Banco Comafi | [`playbooks/ar/comafi.md`](playbooks/ar/comafi.md) | Multi-channel pivot to supervised `web_chat` + formal BCRA `formal_email` |
-| `ar` | ICBC Argentina | [`playbooks/ar/icbc.md`](playbooks/ar/icbc.md) | Verified WhatsApp + structured phone-retention pivot |
-| `uy` | Banco Itaú Uruguay | [`playbooks/uy/itau-uy.md`](playbooks/uy/itau-uy.md) | Verified WhatsApp + fee-waiver / downgrade checklist |
+| `ar` | Movistar Argentina | [`playbooks/ar/movistar.md`](playbooks/ar/movistar.md) | WhatsApp sales and plan changes, Mi Movistar or phone for support |
+| `ar` | Banco Galicia | [`playbooks/ar/galicia.md`](playbooks/ar/galicia.md) | Gala on WhatsApp and phone support |
+| `ar` | Banco Santander Argentina | [`playbooks/ar/santander.md`](playbooks/ar/santander.md) | Santi on WhatsApp and SuperLínea phone support |
+| `ar` | Banco Comafi | [`playbooks/ar/comafi.md`](playbooks/ar/comafi.md) | Sofía on WhatsApp, bank claim channels, BCRA second-instance form |
+| `ar` | ICBC Argentina | [`playbooks/ar/icbc.md`](playbooks/ar/icbc.md) | ICBC Hola WhatsApp advisors and phone support |
+| `uy` | Banco Itaú Uruguay | [`playbooks/uy/itau-uy.md`](playbooks/uy/itau-uy.md) | Paquete Full WhatsApp team, general phone and claim form |
 
 Want to add a provider in your country? Copy [`playbooks/TEMPLATE.md`](playbooks/TEMPLATE.md) and follow [`CONTRIBUTING.md`](CONTRIBUTING.md)—zero TypeScript edits required.
 
