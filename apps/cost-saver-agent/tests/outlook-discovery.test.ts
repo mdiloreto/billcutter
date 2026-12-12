@@ -138,7 +138,7 @@ describe('Billcutter Outlook discovery', () => {
     expect(query.searchParams.get('$orderby')).toBe('receivedDateTime asc');
     expect(fetch.mock.calls[2]?.[0]).toEqual(new URL(next));
     expect(stdout).toHaveBeenCalledTimes(1);
-    const output = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+    const output: unknown = JSON.parse(String(stdout.mock.calls[0]?.[0]));
     expect(output).toMatchObject({
       receivedSince: since,
       receivedBefore: '2026-12-03T00:00:00Z',
