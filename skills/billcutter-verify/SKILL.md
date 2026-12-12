@@ -31,7 +31,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
   - `billcutter_case_list` — retrieve the accepted case's promised final tax-inclusive amount, waiver percentage, validity window, and `ticket_ref`/`gestionId`.
   - `billcutter_profile_list` — inspect the tracked service baseline and renewal schedule.
   - `billcutter_savings_report` — check realized savings and active projections by currency from documented billing periods.
-  - `billcutter_savings_summary` — consult original case-based savings and historical amounts in `legacyByCurrency` when reviewing older records.
+  - `billcutter_savings_summary` — consult original case-based savings and estimates by currency when reviewing older records. Historical events with inconsistent providers or without a matching documented comparison and verified charge appear under `legacyByCurrency`.
 - **Write (`propose` scope)**:
   - `billcutter_verification_record` — submit `verificationId` (or `caseId`), `observedAmountMinor`, and the matching `currency`. A conforming bill marks the case verified when recorded against its latest verification. Use optional `settledClaim` only with confirmed resolution of its linked billing claim.
   - `billcutter_savings_evidence_record` — record the independently documented observed and comparison invoices for the linked case.
@@ -48,6 +48,7 @@ This skill closes the accountability loop so negotiated savings are measured aga
    - Promised final **tax-inclusive** monthly amount (or expected `$0` maintenance fee / cancelled product absence).
    - Expected discount percentage, bundle credits, validity start/end dates, and original written `ticket_ref` / `gestionId`.
    - Stored `comparisonAmountMinor` and `comparisonEvidence`, if captured at acceptance. Compare only the same service, currency, taxes, and full billing period.
+3. Verify against the exact linked service profile and its provider. Track competitor quotes as separate opportunities. Use a separate profile for a billing currency change. If you move a case before acceptance, enter the new offer details and written terms. The case defaults to `planned` unless you supply a status. Once a case is accepted or closed, use a new case for any other provider or service profile.
 
 ### Step 2 — Inspect the New Invoice or Statement (Tier 0 / Tier 1 / Tier 2)
 
