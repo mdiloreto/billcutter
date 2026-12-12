@@ -184,7 +184,7 @@ Message bodies may contain inert HTML and private data. Keep any saved output in
 | `read` | `billcutter_verification_list` | List pending, due, overdue, or completed post-negotiation next-bill verification tasks. |
 | `read` | `billcutter_savings_summary` | Return verified monthly savings, 12-month run rates, and estimated open savings by currency. |
 | `read` | `billcutter_savings_report` | Return version 2 realized and projected savings by currency from documented billing periods. |
-| `read` | `schedule_status` | Inspect deterministic IANA-timezone schedule health, next fire times, and last delivery outcomes. |
+| `read` | `schedule_status` | Inspect IANA-timezone schedule health, the next slot, and the last recorded run status. |
 | `propose` | `billcutter_profile_upsert` | Create or update normalized zero-credential recurring service profiles (`ERR_SENSITIVE_DATA_FORBIDDEN` enforced). |
 | `propose` | `billcutter_opportunity_upsert` | Upsert deduplicated promotions, fee increases, and competitor anchors by source tier (`public_web`, `builtin_connector`, `browser_supervised`, `mail_readonly`, `manual`). |
 | `propose` | `billcutter_case_upsert` | Create or update savings cases and preserve channel history. Recording `accepted_by_user` creates a next-bill verification task if one does not exist. Renewal reminders read the profile's `discountExpiresOn`. |
@@ -295,6 +295,12 @@ Want to add a provider in your country? Copy [`playbooks/TEMPLATE.md`](playbooks
 - **Hardened Docker Compose (`deploy/compose.billcutter.yaml`).** The agent runs as `10001:10001` with a read-only root filesystem, all capabilities dropped, and `no-new-privileges`. It binds to loopback on the host network and persists SQLite in the `billcutter-data` volume. A one-shot initializer prepares the volume directory before the agent starts.
 - **Hardened Linux `systemd` service (`deploy/systemd/billcutter-agent.service`):** Dedicated `billcutter` user, `ProtectSystem=strict`, `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `UMask=0077`, and loopback-only binding.
 - **OS & AI-Client Schedule Templates (`templates/schedules/`):** Zero-token Linux `systemd` timers, macOS `launchd` plists, Windows Task Scheduler XML, plus isolated `ops`-profile weekly discovery templates for Claude Desktop and OpenCode. See [`templates/schedules/README.md`](templates/schedules/README.md).
+
+### Calendar exports and schedule status
+
+Set `BILLCUTTER_ICS_PATH` to write a local iCalendar file. At the configured lead time, the scheduler exports an all-day event dated on the discount expiry. Import the file and set an alarm in your calendar app for your preferred review date.
+
+`schedule_status` reports schedule slots and whether a run queued a WhatsApp message. A run that delivers exclusively to local sinks can appear as `skipped`. Check the MCP pull feed, dashboard, or calendar file to confirm local delivery.
 
 ### Start with Docker Compose on Linux
 

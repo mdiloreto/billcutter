@@ -77,6 +77,12 @@ curl -fsS http://127.0.0.1:8796/healthz
 
 Para conectar WhatsApp y sincronizar las habilidades con tu cliente de IA, sigue la [configuración completa en inglés](README.md#quickstart). Consulta también la [política de seguridad](SECURITY.md).
 
+### Exporta al calendario y comprueba los avisos
+
+Configura `BILLCUTTER_ICS_PATH` para guardar un archivo iCalendar local. Al llegar al plazo de aviso configurado, el agente exporta un evento de día completo en la fecha de vencimiento del descuento. Importa el archivo y configura una alarma en la aplicación de calendario para el día en que quieras revisarlo.
+
+`schedule_status` muestra los turnos del programador y si la ejecución puso un mensaje de WhatsApp en cola. Una ejecución que entrega avisos exclusivamente en canales locales puede figurar como `skipped`. Comprueba la entrega en el canal MCP, el panel o el archivo de calendario.
+
 ### Lee una carpeta de facturas de Outlook
 
 Consigue un token de Microsoft Graph en una aplicación que hayas autorizado con [`Mail.Read` delegado](https://learn.microsoft.com/es-es/graph/permissions-reference#mailread). Para Outlook.com o Hotmail, la aplicación debe admitir cuentas personales de Microsoft. La aplicación obtiene y renueva el token. El permiso cubre el buzón y el comando limita la lectura a la carpeta indicada.
