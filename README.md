@@ -116,6 +116,12 @@ Verify liveness on loopback from another terminal:
 curl -fsS http://127.0.0.1:8796/healthz
 ```
 
+### Calendar exports and schedule status
+
+Set `BILLCUTTER_ICS_PATH` to write a local iCalendar file. At the configured lead time, the scheduler exports an all-day event dated on the discount expiry. Import the file and set an alarm in your calendar app for your preferred review date.
+
+`schedule_status` reports schedule slots and whether a run queued a WhatsApp message. A run that delivers exclusively to local sinks can appear as `skipped`. Check the MCP pull feed, dashboard, or calendar file to confirm local delivery.
+
 ### Read a dedicated Outlook billing folder locally
 
 Use an access token from a Microsoft Graph application you authorize for the mailbox with delegated [`Mail.Read`](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread). The application must support personal Microsoft accounts for Outlook.com or Hotmail. Token acquisition and renewal happen in that application. The CLI limits reads to the selected folder, while the Graph grant covers the mailbox.
@@ -145,7 +151,7 @@ Message bodies may contain inert HTML and private data. Keep any saved output in
 | `read` | `billcutter_case_list` | List open and historical `negotiation`, `fee_waiver`, `billing_claim`, and `product_cancellation` cases with channel transition history and `ticket_ref`. |
 | `read` | `billcutter_verification_list` | List pending, due, overdue, or completed post-negotiation next-bill verification tasks. |
 | `read` | `billcutter_savings_summary` | Return verified monthly savings, 12-month run rates, and estimated open savings by currency. |
-| `read` | `schedule_status` | Inspect deterministic IANA-timezone schedule health, next fire times, and last delivery outcomes. |
+| `read` | `schedule_status` | Inspect IANA-timezone schedule health, the next slot, and the last recorded run status. |
 | `propose` | `billcutter_profile_upsert` | Create or update normalized zero-credential recurring service profiles (`ERR_SENSITIVE_DATA_FORBIDDEN` enforced). |
 | `propose` | `billcutter_opportunity_upsert` | Upsert deduplicated promotions, fee increases, and competitor anchors by source tier (`public_web`, `builtin_connector`, `browser_supervised`, `mail_readonly`, `manual`). |
 | `propose` | `billcutter_case_upsert` | Create or update savings cases and preserve channel history. Recording `accepted_by_user` creates a next-bill verification task if one does not exist. Renewal reminders read the profile's `discountExpiresOn`. |
