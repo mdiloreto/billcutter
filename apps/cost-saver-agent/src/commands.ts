@@ -7,7 +7,7 @@ import {
   type PullMessageContext,
   type PullMessageOutcome,
 } from '@whatsapp-agents/sdk';
-import { DEFAULT_RENEWAL_LEAD_DAYS, formatMinorAmount } from './scheduler.js';
+import { DEFAULT_RENEWAL_LEAD_DAYS, formatMinorAmount, renderSavingsReportLines } from './scheduler.js';
 import { isSensitiveDataForbiddenError, scanSensitiveData } from './sensitive-data-guard.js';
 import {
   diffIsoDatesDays,
@@ -33,7 +33,7 @@ export interface BillcutterCommandHandlerOptions {
 function buildHelpText(): string {
   return [
     'Billcutter commands:',
-    '- /status — Tracked profiles, upcoming expiries, open cases, pending verifications, and verified savings.',
+    '- /status — Tracked profiles, upcoming expiries, open cases, pending verifications, and savings from bill evidence.',
     '- /promos [provider] — Active opportunities matching tracked services (or filtered by provider).',
     '- /renew <provider> [--profile <id>] — Create a planned negotiation case ready for billcutter-negotiate (never contacts providers autonomously).',
     '- /help — Show this command list.',
@@ -47,6 +47,7 @@ function buildStatusText(
   maxReplyLength?: number,
 ): string {
   const summary = store.getSavingsSummary();
+  const savingsReport = store.getSavingsReport({ asOfDate: todayLocal });
   const profiles = store.listProfiles({ limit: 500 });
   const upcomingRenewals = profiles.filter((profile) => {
     if (profile.discountExpiresOn === null) {
@@ -66,17 +67,8 @@ function buildStatusText(
     `Profiles: ${summary.profileCount} | Upcoming expiries (<=${renewalLeadDays}d): ${upcomingRenewals.length}`,
     `Open cases: ${summary.openCaseCount} | Verified cases: ${summary.verifiedCaseCount}`,
     `Pending verifications: ${summary.pendingVerificationCount} (due now: ${dueVerifications.length}) | Discrepancies: ${summary.discrepancyCount}`,
+    ...renderSavingsReportLines(savingsReport),
   ];
-
-  if (summary.byCurrency.length > 0) {
-    const savingsParts = summary.byCurrency.map(
-      (entry) =>
-        `${formatMinorAmount(entry.verifiedMonthlySavingsMinor, entry.currency)}/mo (12-month run rate: ${formatMinorAmount(entry.verifiedAnnualizedSavingsMinor, entry.currency)})`,
-    );
-    lines.push(`Verified monthly savings: ${savingsParts.join('; ')}`);
-  } else {
-    lines.push('Verified savings: none recorded yet.');
-  }
 
   if (upcomingRenewals.length > 0) {
     lines.push('Expiring soon:');
