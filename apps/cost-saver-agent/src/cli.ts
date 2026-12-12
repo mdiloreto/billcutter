@@ -16,7 +16,7 @@ import {
   type DomainMcpTokenConfig,
 } from '@whatsapp-agents/sdk';
 import { GmailDiscoveryError, isGmailLabelName, readGmailMessages, type GmailDiscoveryOptions } from './gmail-discovery.js';
-import { isOutlookFolderId, readOutlookMessages, type OutlookDiscoveryOptions } from './outlook-discovery.js';
+import { isOutlookFolderId, readOutlookMessages, resolveOutlookWindow, type OutlookDiscoveryOptions } from './outlook-discovery.js';
 import { createBillcutterAgent, type BillcutterAgentOptions } from './runtime.js';
 import {
   createBillcutterNotificationSinks,
@@ -53,7 +53,8 @@ export function formatCliHelp(): string {
     'Usage:',
     '  billcutter-cli serve',
     '  billcutter-cli digest [--check-expiries] [--provider <slug>] [--as-of <YYYY-MM-DD>]',
-    '  billcutter-cli outlook --folder <Graph folder ID> --since <YYYY-MM-DD> [--limit <n>]',
+    '  billcutter-cli outlook --folder <Graph folder ID> --since <UTC date or timestamp> [--until <exclusive UTC date or timestamp>] [--limit <n>]',
+    '    Outlook dates use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ.',
     '  billcutter-cli gmail --label <exact Gmail label name> --since <YYYY-MM-DD> [--limit <n>] [--bodies]',
     '  billcutter-cli --help',
     '',
@@ -85,27 +86,28 @@ export function formatCliHelp(): string {
 }
 
 function parseOutlookArgs(args: readonly string[]): OutlookDiscoveryOptions {
-  let values: { folder?: string; since?: string; limit?: string };
+  let values: { folder?: string; since?: string; until?: string; limit?: string };
   try {
     ({ values } = parseArgs({
       args: [...args],
-      options: { folder: { type: 'string' }, since: { type: 'string' }, limit: { type: 'string' } },
+      options: {
+        folder: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' }, limit: { type: 'string' },
+      },
     }));
   } catch {
-    throw new AgentSdkError('ERR_VALIDATION', 'Expected Outlook options --folder, --since, and optional --limit.');
+    throw new AgentSdkError('ERR_VALIDATION', 'Expected Outlook options --folder, --since, and optional --until and --limit.');
   }
 
   if (values.folder === undefined || !isOutlookFolderId(values.folder)) {
     throw new AgentSdkError('ERR_VALIDATION', '--folder requires a Microsoft Graph mail folder ID.');
   }
-  if (values.since === undefined || !isValidIsoDate(values.since)) {
-    throw new AgentSdkError('ERR_VALIDATION', '--since requires a valid YYYY-MM-DD date.');
-  }
+  const since = values.since ?? '';
+  resolveOutlookWindow(since, values.until);
   const limit = values.limit === undefined ? 25 : Number(values.limit);
   if ((values.limit !== undefined && !/^\d+$/.test(values.limit)) || limit < 1 || limit > 100) {
     throw new AgentSdkError('ERR_VALIDATION', '--limit must be an integer between 1 and 100.');
   }
-  return { folder: values.folder, since: values.since, limit };
+  return { folder: values.folder, since, ...(values.until === undefined ? {} : { until: values.until }), limit };
 }
 
 function parseGmailArgs(args: readonly string[]): GmailDiscoveryOptions {

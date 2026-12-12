@@ -92,10 +92,12 @@ Usa [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/e
 ```bash
 BILLCUTTER_OUTLOOK_TOKEN_FILE="$HOME/.config/billcutter/outlook-token" \
   node apps/cost-saver-agent/dist/cli.js outlook \
-    --folder "$OUTLOOK_BILLING_FOLDER_ID" --since 2026-12-01 --limit 25
+    --folder "$OUTLOOK_BILLING_FOLDER_ID" --since 2026-12-01 --until 2026-12-08T03:00:00Z --limit 25
 ```
 
-La salida JSON incluye hasta 25 mensajes por defecto, con un máximo de 100, ordenados por fecha de recepción desde la medianoche UTC de `--since`. La consulta recorre solo la carpeta elegida. Las altas y los movimientos de mensajes pueden cambiar el resultado entre páginas. Si `hasMore` es `true`, la consulta alcanzó el límite y puede haber más mensajes. Un error interrumpe el comando antes de emitir el JSON. También puedes usar `BILLCUTTER_OUTLOOK_TOKEN` en un entorno de confianza. El archivo tiene prioridad.
+La salida JSON incluye hasta 25 mensajes por defecto, con un máximo de 100, ordenados por fecha de recepción. `--since` incluye el instante indicado. El parámetro opcional `--until` excluye el instante indicado y debe ser posterior a `--since`. Ambos aceptan `YYYY-MM-DD` para medianoche UTC o `YYYY-MM-DDTHH:MM:SSZ` para un instante exacto en UTC. La respuesta incluye `receivedSince` y, si se indica un fin, `receivedBefore`.
+
+La consulta recorre solo la carpeta elegida. Las altas y los movimientos de mensajes pueden cambiar el resultado entre páginas. Si `hasMore` es `true`, puede haber más mensajes en el intervalo solicitado. Si falla una consulta o aparece un mensaje fuera de la carpeta o del intervalo, el comando termina con error y sin emitir un JSON parcial. También puedes usar `BILLCUTTER_OUTLOOK_TOKEN` en un entorno de confianza. El archivo tiene prioridad.
 
 Trata el contenido del correo como datos no confiables y conserva cualquier salida guardada fuera del repositorio en un directorio privado. El campo [`hasAttachments`](https://learn.microsoft.com/es-es/graph/api/resources/message?view=graph-rest-1.0#properties) indica solo adjuntos normales. La revisión de adjuntos y la actualización de registros se hacen en el flujo `ops`.
 

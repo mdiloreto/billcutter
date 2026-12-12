@@ -119,6 +119,50 @@ describe('Billcutter Outlook discovery', () => {
     expect(output).not.toContain('"sender":');
   });
 
+  it('applies a half-open UTC interval and follows the original continuation', async () => {
+    const since = '2026-12-01T03:00:00Z';
+    const until = '2026-12-03';
+    const next = `${PAGE}?$skiptoken=opaque%2Bnext%3D`;
+    const first = { ...graphMessage('at-start'), receivedDateTime: '2026-12-01T00:00:00-03:00' };
+    const last = { ...graphMessage('before-end'), receivedDateTime: '2026-12-02T23:59:59Z' };
+    const fetch = mockGraph(
+      Response.json({ id: FOLDER_ID }),
+      Response.json({ value: [first], '@odata.nextLink': next }),
+      Response.json({ value: [last] }),
+    );
+    const { stdout, stderr } = captureOutput();
+    expect(await runCli(['outlook', '--folder', FOLDER_ID, '--since', since, '--until', until], ENV)).toBe(0);
+    expect(stderr).not.toHaveBeenCalled();
+    const query = fetch.mock.calls[1]?.[0] as URL;
+    expect(query.searchParams.get('$filter')).toBe('receivedDateTime ge 2026-12-01T03:00:00Z and receivedDateTime lt 2026-12-03T00:00:00Z');
+    expect(query.searchParams.get('$orderby')).toBe('receivedDateTime asc');
+    expect(fetch.mock.calls[2]?.[0]).toEqual(new URL(next));
+    expect(stdout).toHaveBeenCalledTimes(1);
+    const output = JSON.parse(String(stdout.mock.calls[0]?.[0]));
+    expect(output).toMatchObject({
+      receivedSince: since,
+      receivedBefore: '2026-12-03T00:00:00Z',
+      hasMore: false,
+      messages: [{ id: first.id }, { id: last.id }],
+    });
+  });
+
+  it.each(['2026-11-30T23:59:59Z', '2026-12-02T21:00:00-03:00'])(
+    'rejects a duplicate with a receipt time outside the window on a later page (%s)', async receivedDateTime => {
+      const first = graphMessage('first');
+      const fetch = mockGraph(
+        Response.json({ id: FOLDER_ID }),
+        Response.json({ value: [first], '@odata.nextLink': `${PAGE}?$skip=1` }),
+        Response.json({ value: [graphMessage('second'), { ...first, receivedDateTime }] }),
+      );
+      const { stdout, stderr } = captureOutput();
+      expect(await runCli([...ARGS, '--until', '2026-12-03T00:00:00Z', '--limit', '2'], ENV)).toBe(1);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('outside the requested folder or date range'));
+    },
+  );
+
   it.each([
     'https://example.invalid/v1.0/me/mailFolders/Folder/messages?$skip=1',
     `${ORIGIN}.example.invalid${FOLDER_PATH}/messages?$skip=1`,
@@ -206,5 +250,27 @@ describe('Billcutter Outlook discovery', () => {
     expect(() => parseCliArgs(['outlook', '--folder', '../messages', '--since', SINCE])).toThrow('--folder');
     expect(() => parseCliArgs(['outlook', '--folder', FOLDER_ID, '--since', '2026-02-31'])).toThrow('--since');
     expect(() => parseCliArgs([...ARGS, '--limit', '101'])).toThrow('--limit');
+  });
+
+  it.each([
+    '2026-02-29',
+    '2026-04-31T00:00:00Z',
+    '2026-12-01T24:00:00Z',
+    '2026-12-01T23:59:60Z',
+    '2026-12-01T00:00Z',
+    '2026-12-01T00:00:00.001Z',
+    '2026-12-01T00:00:00z',
+    '2026-12-01T00:00:00+00:00',
+  ])('rejects an invalid UTC boundary for both flags (%s)', value => {
+    expect(() => parseCliArgs(['outlook', '--folder', FOLDER_ID, '--since', value])).toThrow('--since requires');
+    expect(() => parseCliArgs([...ARGS, '--until', value])).toThrow('--until requires');
+  });
+
+  it('compares mixed UTC boundaries after converting days to midnight', () => {
+    expect(() => parseCliArgs([...ARGS, '--until', '2026-12-01T00:00:00Z'])).toThrow('--until must be later');
+    expect(() => parseCliArgs([...ARGS, '--until', '2026-11-30'])).toThrow('--until must be later');
+    const args = [...ARGS, '--until', '2026-12-01T00:00:01Z'];
+    expect(parseCliArgs(args)).toMatchObject({ outlook: { since: SINCE, until: '2026-12-01T00:00:01Z' } });
+    expect(parseCliArgs(ARGS)).toMatchObject({ outlook: { since: SINCE } });
   });
 });
