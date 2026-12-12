@@ -28,10 +28,15 @@ import {
   OpportunitySchema,
   OpportunityStatusSchema,
   SavingsCaseSchema,
+  SavingsEvidenceRecordInputSchema,
+  SavingsEvidenceRecordOutputSchema,
   SavingsEventSchema,
+  SavingsReportInputSchema,
+  SavingsReportSchema,
   SavingsSummarySchema,
   ServiceCategorySchema,
   ServiceProfileSchema,
+  SettledClaimSchema,
   SourceTierSchema,
   VerificationStatusSchema,
   WeekdaySchema,
@@ -169,6 +174,7 @@ export const VerificationRecordInputSchema = z.strictObject({
   observedAmountMinor: z.number().int().min(0),
   currency: z.string().min(3).max(8).optional(),
   notes: z.string().max(4000).optional(),
+  settledClaim: SettledClaimSchema.optional(),
 });
 
 export const VerificationRecordOutputSchema = z.strictObject({
@@ -214,9 +220,7 @@ export interface BillcutterDomainToolsOptions {
 }
 
 /**
- * Registers the 10 Billcutter domain MCP tools (5 `read`, 4 `propose`, 1 `notify`).
- * `schedule_status` (`read` scope) is auto-registered by `createDomainMcpServer`
- * when `store` / `scheduler` is passed, yielding 6 `read` tools and 11 total tools.
+ * Registers Billcutter domain tools. The SDK registers the read-only `schedule_status` tool.
  *
  * Registers ZERO confirmation or irreversible-cancellation tools (Invariant I1/I4).
  */
@@ -326,6 +330,18 @@ export function createBillcutterDomainTools(
     handler: () => store.getSavingsSummary(),
   });
 
+  const savingsReportTool = defineDomainTool({
+    name: 'billcutter_savings_report',
+    title: 'Savings Evidence Report',
+    description:
+      'Report version 2 realized and projected savings by currency from explicit bill evidence, optionally scoped by provider and billing period end date.',
+    requiredScope: 'read',
+    inputSchema: SavingsReportInputSchema,
+    outputSchema: SavingsReportSchema,
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    handler: (input) => store.getSavingsReport(input),
+  });
+
   const profileUpsertTool = defineDomainTool({
     name: 'billcutter_profile_upsert',
     title: 'Upsert Service Profile',
@@ -400,7 +416,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_case_upsert',
     title: 'Upsert Negotiation or Claim Case',
     description:
-      'Create or update a savings case. Accepting it creates a next-bill verification task. Supply comparisonAmountMinor and sanitized comparisonEvidence together at task creation to measure savings.',
+      'Create or update a savings case. Accepting it creates a next-bill verification task. Moving into verified requires a successful latest bill verification. Supply comparisonAmountMinor and sanitized comparisonEvidence together at task creation to measure savings.',
     requiredScope: 'propose',
     inputSchema: CaseUpsertInputSchema,
     outputSchema: CaseUpsertOutputSchema,
@@ -450,7 +466,7 @@ export function createBillcutterDomainTools(
     name: 'billcutter_verification_record',
     title: 'Record Bill Verification Result',
     description:
-      'Record the observed bill in the profile currency. A conforming bill creates savings only below the documented comparison amount. An overcharge opens a linked billing_claim.',
+      'Record the observed bill in the profile currency. A conforming bill creates savings only below the documented comparison amount. An overcharge opens a linked billing_claim. Supply settledClaim only when a corrected bill and a completed reversal or posted credit confirm that the linked claim is settled.',
     requiredScope: 'propose',
     inputSchema: VerificationRecordInputSchema,
     outputSchema: VerificationRecordOutputSchema,
@@ -467,8 +483,21 @@ export function createBillcutterDomainTools(
         observedAmountMinor: input.observedAmountMinor,
         ...(input.currency !== undefined ? { currency: input.currency } : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        ...(input.settledClaim !== undefined ? { settledClaim: input.settledClaim } : {}),
       }, 'mcp');
     },
+  });
+
+  const savingsEvidenceRecordTool = defineDomainTool({
+    name: 'billcutter_savings_evidence_record',
+    title: 'Record Savings Evidence',
+    description:
+      'Record sanitized invoice references and amounts for an inclusive billing period on a linked case. Amounts use the whole cycle and the profile currency. Conflicting evidence is retained for review.',
+    requiredScope: 'propose',
+    inputSchema: SavingsEvidenceRecordInputSchema,
+    outputSchema: SavingsEvidenceRecordOutputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    handler: (input) => store.recordSavingsEvidence(input),
   });
 
   const digestEnqueueTool = defineDomainTool({
@@ -520,10 +549,12 @@ export function createBillcutterDomainTools(
     caseListTool,
     verificationListTool,
     savingsSummaryTool,
+    savingsReportTool,
     profileUpsertTool,
     opportunityUpsertTool,
     caseUpsertTool,
     verificationRecordTool,
+    savingsEvidenceRecordTool,
     digestEnqueueTool,
   ]);
 }
