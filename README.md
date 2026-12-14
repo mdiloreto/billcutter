@@ -174,9 +174,12 @@ Message bodies may contain inert HTML and private data. Keep any saved output in
 
 ---
 
-## Domain MCP Tools & Scopes (11 Tools, Zero `confirm` Tools)
+## Domain MCP Tools & Scopes
 
-`billcutter-agent` exposes 11 scoped tools on `http://127.0.0.1:8796/mcp`. Per Invariant I2, **zero** `confirm` or irreversible-cancellation tools exist.
+`billcutter-agent` exposes 13 scoped tools on `http://127.0.0.1:8796/mcp`.
+The CLI's read token lists seven tools. The proposal token adds five tools to
+the read set, and the notification token adds one to the read set.
+Per Invariant I2, **zero** `confirm` or irreversible-cancellation tools exist.
 
 | Scope | Tool Name | Purpose |
 | --- | --- | --- |
