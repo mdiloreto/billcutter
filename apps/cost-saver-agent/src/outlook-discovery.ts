@@ -1,5 +1,6 @@
-import { readSecretFile, wrapUntrustedText } from '@whatsapp-agents/sdk';
+import { AgentSdkError, readSecretFile, wrapUntrustedText } from '@whatsapp-agents/sdk';
 import { z } from 'zod';
+import { isValidIsoDate } from './store.js';
 
 const GRAPH_ORIGIN = 'https://graph.microsoft.com';
 const FOLDERS_PATH = '/v1.0/me/mailFolders';
@@ -10,6 +11,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MESSAGE_PREFERENCES = 'outlook.body-content-type="text", IdType="ImmutableId"';
 
 const FolderIdSchema = z.string().max(1024).regex(/^[A-Za-z0-9_+/-]+={0,2}$/);
+const OutlookUtcTimeSchema = z.iso.datetime({ precision: 0 });
 const AddressSchema = z.object({ emailAddress: z.object({ address: z.string().nullish() }).nullish() });
 const MessagePageSchema = z.object({
   value: z.array(z.object({
@@ -29,11 +31,31 @@ const MessagePageSchema = z.object({
 export interface OutlookDiscoveryOptions {
   readonly folder: string;
   readonly since: string;
+  readonly until?: string;
   readonly limit: number;
 }
 
 export function isOutlookFolderId(value: string): boolean {
   return FolderIdSchema.safeParse(value).success;
+}
+
+function outlookUtcTime(value: string, flag: '--since' | '--until'): string {
+  const time = value.length === 10 ? `${value}T00:00:00Z` : value;
+  if (!OutlookUtcTimeSchema.safeParse(time).success || !isValidIsoDate(time.slice(0, 10))) {
+    throw new AgentSdkError('ERR_VALIDATION', `${flag} requires a valid YYYY-MM-DD date or YYYY-MM-DDTHH:MM:SSZ timestamp.`);
+  }
+  return time;
+}
+
+export function resolveOutlookWindow(since: string, until?: string) {
+  const receivedSince = outlookUtcTime(since, '--since');
+  const receivedBefore = until === undefined ? undefined : outlookUtcTime(until, '--until');
+  const earliest = Date.parse(receivedSince);
+  const end = receivedBefore === undefined ? Number.POSITIVE_INFINITY : Date.parse(receivedBefore);
+  if (end <= earliest) {
+    throw new AgentSdkError('ERR_VALIDATION', '--until must be later than --since.');
+  }
+  return { receivedSince, receivedBefore, earliest, end };
 }
 
 function readOutlookToken(env: Readonly<Record<string, string | undefined>>): string {
@@ -156,6 +178,7 @@ export async function readOutlookMessages(
   options: OutlookDiscoveryOptions,
   env: Readonly<Record<string, string | undefined>>,
 ) {
+  const { receivedSince, receivedBefore, earliest, end } = resolveOutlookWindow(options.since, options.until);
   const token = readOutlookToken(env);
   const folderUrl = new URL(`${FOLDERS_PATH}/${encodeURIComponent(options.folder)}`, GRAPH_ORIGIN);
   folderUrl.searchParams.set('$select', 'id');
@@ -165,11 +188,10 @@ export async function readOutlookMessages(
   }
 
   const folderId = folder.data.id;
-  const receivedSince = `${options.since}T00:00:00Z`;
-  const earliest = Date.parse(receivedSince);
+  const filter = `receivedDateTime ge ${receivedSince}`;
   let pageUrl = new URL(`${FOLDERS_PATH}/${encodeURIComponent(folderId)}/messages`, GRAPH_ORIGIN);
   pageUrl.search = new URLSearchParams({
-    $filter: `receivedDateTime ge ${receivedSince}`,
+    $filter: receivedBefore === undefined ? filter : `${filter} and receivedDateTime lt ${receivedBefore}`,
     $orderby: 'receivedDateTime asc',
     $select: 'id,parentFolderId,internetMessageId,receivedDateTime,sender,from,subject,body,hasAttachments',
     $top: String(Math.min(options.limit, PAGE_SIZE)),
@@ -184,7 +206,8 @@ export async function readOutlookMessages(
       throw new Error('Microsoft Graph returned an invalid message page.');
     }
     for (const message of page.data.value) {
-      if (message.parentFolderId !== folderId || !(Date.parse(message.receivedDateTime) >= earliest)) {
+      const receivedAt = Date.parse(message.receivedDateTime);
+      if (message.parentFolderId !== folderId || !(receivedAt >= earliest && receivedAt < end)) {
         throw new Error('Microsoft Graph returned a message outside the requested folder or date range.');
       }
       if (!messages.has(message.id)) {
@@ -202,6 +225,7 @@ export async function readOutlookMessages(
         source: 'microsoft-graph',
         folderId,
         receivedSince,
+        ...(receivedBefore === undefined ? {} : { receivedBefore }),
         hasMore: nextUrl !== undefined || messages.size > options.limit,
         messages: [...messages.values()].slice(0, options.limit),
       };

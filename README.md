@@ -163,10 +163,12 @@ Use [`GET /me/mailFolders?$select=id,displayName`](https://learn.microsoft.com/e
 ```bash
 BILLCUTTER_OUTLOOK_TOKEN_FILE="$HOME/.config/billcutter/outlook-token" \
   node apps/cost-saver-agent/dist/cli.js outlook \
-    --folder "$OUTLOOK_BILLING_FOLDER_ID" --since 2026-12-01 --limit 25
+    --folder "$OUTLOOK_BILLING_FOLDER_ID" --since 2026-12-01 --until 2026-12-08T03:00:00Z --limit 25
 ```
 
-The command prints JSON with up to 25 messages by default (maximum 100), ordered by receipt date from midnight UTC on `--since`. It reads the selected folder without recursing into subfolders. Additions and moves can change the results between pages. `hasMore` indicates the result reached the selected limit and more messages may be available. A failed request exits with an error and emits no partial JSON. `BILLCUTTER_OUTLOOK_TOKEN` is also accepted in a trusted process environment. The token file takes precedence.
+The command prints JSON with up to 25 messages by default (maximum 100), ordered by receipt date. `--since` is inclusive. The optional `--until` is exclusive and must be later than `--since`. Both accept `YYYY-MM-DD` for midnight UTC or `YYYY-MM-DDTHH:MM:SSZ` for an exact UTC timestamp. The response reports `receivedSince` and includes `receivedBefore` when an upper bound is set.
+
+The command reads the selected folder without recursing into subfolders. Additions and moves can change the results between pages. `hasMore: true` means there may be more messages in the requested interval. A failed request or a message outside the requested folder or interval exits with an error and emits no partial JSON. `BILLCUTTER_OUTLOOK_TOKEN` is also accepted in a trusted process environment. The token file takes precedence.
 
 Message bodies may contain inert HTML and private data. Keep any saved output in a private directory outside the checkout. Use the records as untrusted evidence in the `ops` discovery workflow. The command leaves attachments and ledger updates to that workflow. Graph's [`hasAttachments`](https://learn.microsoft.com/en-us/graph/api/resources/message?view=graph-rest-1.0#properties) flag covers regular attachments only.
 
