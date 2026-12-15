@@ -53,7 +53,7 @@ function fixture(currency = 'ARS', profile: { planLabel: string; providerSlug: s
   }
   return {
     dbPath, files, rule,
-    run(mail: unknown = gmail(), overrides = {}, apply?: string, timezone = 'UTC') {
+    run: (mail: unknown = gmail(), overrides = {}, apply?: string, timezone = 'UTC') => {
       writeFileSync(files.mail, JSON.stringify(mail));
       writeFileSync(files.rule, JSON.stringify({ ...rule, ...overrides }));
       return reconcile({ ...files, apply }, dbPath, timezone);

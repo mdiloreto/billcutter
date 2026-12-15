@@ -127,7 +127,7 @@ function invoiceTotal(rule: Rule, lines: string[], received: string, subject: st
     throw new Review('ambiguous_or_partial_invoice');
   }
   const period = /^Per[ií]odo: (\d{4}-\d{2}-\d{2}) al (\d{4}-\d{2}-\d{2})$/i.exec(periods[0] ?? '');
-  if (!period || period[1] !== rule.periodStart || period[2] !== rule.periodEnd) throw new Review('period_mismatch');
+  if (period?.[1] !== rule.periodStart || period[2] !== rule.periodEnd) throw new Review('period_mismatch');
   const total = /^Total(?: a pagar)? \(impuestos incluidos\): (ARS|USD) (\S+)$/i.exec(totals[0] ?? '');
   if (total?.[1] !== rule.currency) throw new Review('unsupported_total');
   return amountMinor(total[2] ?? '', rule.currency);
@@ -244,7 +244,13 @@ function inspect(db: DatabaseSync, rule: Rule, invoice: ReturnType<typeof matchI
   };
 }
 
-export function reconcile(options: { rule: string; mail: string; apply?: string }, dbPath: string, timezone: string) {
+type Reconciliation =
+  | ({ status: 'preview' | 'recorded' | 'already_recorded'; reason?: never } & ReturnType<typeof inspect>['preview'])
+  | { status: 'review'; reason: string; digest?: never };
+
+export function reconcile(
+  options: { rule: string; mail: string; apply?: string }, dbPath: string, timezone: string,
+): Reconciliation {
   try {
     const rule = Rule.parse(readJson(options.rule, 16_384));
     const now = Date.now();
@@ -268,7 +274,7 @@ export function reconcile(options: { rule: string; mail: string; apply?: string 
     }
     const store = openBillcutterStore({ dbPath, timezone });
     try {
-      return store.agentStore.inTransaction(() => {
+      return store.agentStore.inTransaction<Reconciliation>(() => {
         const { verificationId, evidence, recorded, preview } = inspectCurrent(store.db);
         if (recorded) return { status: 'already_recorded', ...preview };
         const result = store.recordBillVerification({
