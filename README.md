@@ -209,7 +209,9 @@ Repeating it returns `already_recorded`. No provider contact or notification
 is sent. Remove private mail exports once reviewed.
 
 The rule's `service` must match the stored plan label and the invoice, allowing
-case, accent and spacing differences. The plain text must have standalone lines like `Servicio: Fibra 300`,
+case, accent and spacing differences. If multiple profiles for the same
+provider and currency match that label, use manual review even when a
+profile ID is selected. The plain text must have standalone lines like `Servicio: Fibra 300`,
 `Período: 2026-06-01 al 2026-06-30` and
 `Total (impuestos incluidos): ARS 4.500,00` (also `USD 4,500.00`).
 The full month must end on or one day before the scheduled billing check.

@@ -192,10 +192,19 @@ function inspect(db: DatabaseSync, rule: Rule, invoice: ReturnType<typeof matchI
      LIMIT 2`).all(caseId, profileId, providerSlug, currency);
   const result = Verification.safeParse(rows[0]);
   if (!result.success || rows.length !== 1) throw new Review('check_case_and_comparison');
-  if (normalizeService(result.data.planLabel) !== normalizeService(rule.service) ||
+  const service = normalizeService(rule.service);
+  if (normalizeService(result.data.planLabel) !== service ||
       (rule.dueDate && (result.data.category !== 'telco' ||
         !['movistar', 'movistar-ar', 'movistar-argentina'].includes(providerSlug)))) {
     throw new Review('check_service_profile');
+  }
+  const otherProfiles = db.prepare(`
+    SELECT plan_label FROM service_profiles WHERE provider_slug = ? AND currency = ? AND id <> ?
+  `);
+  for (const other of otherProfiles.iterate(providerSlug, currency, profileId)) {
+    if (typeof other.plan_label !== 'string' || normalizeService(other.plan_label) === service) {
+      throw new Review('ambiguous_service_profile');
+    }
   }
   const { id, expected, comparison, reference, checkDate, validUntil, status, caseStatus, observed } = result.data;
   if (![0, 1].includes(diffIsoDatesDays(periodEnd, checkDate)) || (validUntil && periodEnd > validUntil)) {

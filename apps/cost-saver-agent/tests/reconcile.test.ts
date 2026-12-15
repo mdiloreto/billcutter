@@ -114,6 +114,24 @@ it('requires complete, scoped plain text and unambiguous comparable amounts', ()
   ]) expect(run({ ...gmail(), ...changes }).status).toBe('review');
 });
 
+it('blocks a preselected profile when another label normalizes to the same plan', () => {
+  const { run, dbPath, rule } = fixture();
+  const preview = run();
+  expect(preview.status).toBe('preview');
+  const store = openBillcutterStore({ dbPath });
+  try {
+    store.upsertProfile({
+      providerSlug: rule.providerSlug, country: 'AR', category: 'isp', planLabel: 'FIBRA 300',
+      currency: rule.currency, baselineMonthlyMinor: 650_000, currentMonthlyMinor: 560_000,
+    });
+    expect(store.listProfiles()).toHaveLength(2);
+  } finally {
+    store.close();
+  }
+  expect(run().reason).toBe('ambiguous_service_profile');
+  expect(run(gmail(), {}, preview.digest).reason).toBe('ambiguous_service_profile');
+});
+
 it('uses the billing timezone for a message received just after midnight UTC', () => {
   const { run } = fixture();
   const mail = gmail();
