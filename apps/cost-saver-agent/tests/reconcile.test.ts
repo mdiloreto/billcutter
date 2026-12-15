@@ -25,19 +25,21 @@ const gmail = (value = body) => ({
   messages: [{ ...item, threadId: 'private-thread', body: text(value) }],
 });
 
-function fixture(currency = 'ARS') {
+function fixture(currency = 'ARS', profile: { planLabel: string; providerSlug: string; category: 'isp' | 'telco' } = {
+  planLabel: 'Fibra 300', providerSlug: 'example-isp', category: 'isp',
+}) {
   const directory = mkdtempSync(join(tmpdir(), 'reconcile-'));
   folders.push(directory);
   const dbPath = join(directory, 'ledger.sqlite');
   const files = { rule: join(directory, 'rule.json'), mail: join(directory, 'mail.json') };
   const rule = {
-    source: 'gmail', scopeId: 'Label_1', sender, service: 'Fibra 300', currency, providerSlug: 'example-isp',
+    source: 'gmail', scopeId: 'Label_1', sender, service: profile.planLabel, currency, providerSlug: profile.providerSlug,
     caseId: 'case-example', profileId: 'profile-example', periodStart: '2026-06-01', periodEnd: '2026-06-30',
   };
   const store = openBillcutterStore({ dbPath });
   try {
     store.upsertProfile({
-      id: rule.profileId, providerSlug: rule.providerSlug, planLabel: rule.service, category: 'isp', country: 'AR',
+      id: rule.profileId, ...profile, country: 'AR',
       currency, baselineMonthlyMinor: 900_000, currentMonthlyMinor: 710_000,
     });
     store.upsertCase({
@@ -96,9 +98,14 @@ it('requires complete, scoped plain text and unambiguous comparable amounts', ()
     { scopeId: 'other' }, { providerSlug: 'other' }, { profileId: 'other' }, { sender: 'bill@example.invalid' },
     { periodEnd: '2026-06-28' }, { caseId: 'other' },
   ]) expect(run(gmail(), override).status).toBe('review');
+  expect(run(gmail(body.replace('300', '500')), { service: 'Fibra 500' }).reason).toBe('check_service_profile');
   const [message] = gmail().messages;
   for (const changes of [
     { status: 'limited' }, { matchedMessageCount: 3 },
+    { messages: [{ ...message, subject: text('Factura parcial'), hasAttachments: true }] },
+    { messages: [{ ...message, subject: text('Factura parcial') }] },
+    { messages: [{ ...message, subject: text('Factura estimada') }] },
+    { messages: [{ ...message, subject: text('Estimated invoice') }] },
     { messages: [{ ...message, body: { ...text(body), truncated: true } }] },
     { matchedMessageCount: 2, messages: [message, { ...message, id: 'another' }] },
     { matchedMessageCount: 2, messages: [message, {
@@ -158,7 +165,8 @@ it('accepts USD Outlook text and rejects HTML and pagination', () => {
 });
 
 it('requires an owner-confirmed full cycle, unique plan, due date and consistent Movistar totals', () => {
-  const { run } = fixture();
+  const profile = { providerSlug: 'movistar-ar', planLabel: 'MOVISTAR  Móvil 25 GB', category: 'telco' } as const;
+  const { run } = fixture('ARS', profile);
   const notice = [
     'Vencimiento', '\u00a0', '12/07/2026', '', 'Total\u00a0a\u00a0pagar', '', '$4.500,00',
     'Total servicios', '$5.000,00', 'Total descuentos', '-$500,00', 'Total cargos del período', '', '$4.500,00',
@@ -167,6 +175,18 @@ it('requires an owner-confirmed full cycle, unique plan, due date and consistent
   const selection = { service: 'Movistar Movil 25GB', dueDate: '2026-07-12' };
   const rule = { ...selection, confirmedFullCycleWithTaxes: true, confirmedUniqueService: true };
   expect(run(gmail(notice), rule)).toMatchObject({ status: 'preview', savingsMinor: 110_000 });
+  const attached = gmail(notice);
+  attached.messages = attached.messages.map(message => ({ ...message, hasAttachments: true }));
+  expect(run(attached, rule).reason).toBe('check_attachments');
+  expect(run({ ...attached, messages: [{ ...item, threadId: 'private-thread', hasAttachments: true }] }, rule).status)
+    .toBe('review');
+  for (const wrong of [
+    { planLabel: 'Movistar Móvil' }, { planLabel: 'Movistar Móvil 20GB' },
+    { providerSlug: 'example-telco' }, { category: 'isp' as const },
+  ]) {
+    const mismatch = fixture('ARS', { ...profile, ...wrong });
+    expect(mismatch.run(gmail(notice), rule).reason).toBe('check_service_profile');
+  }
   expect(run(gmail(notice), selection).status).toBe('review');
   expect(run(gmail(notice), { ...rule, confirmedUniqueService: undefined }).status).toBe('review');
   expect(run(gmail(notice.replace('12/07', '13/07')), rule).status).toBe('review');

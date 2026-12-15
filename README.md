@@ -208,7 +208,8 @@ and [savings evidence](#savings-evidence) in one transaction with hashed referen
 Repeating it returns `already_recorded`. No provider contact or notification
 is sent. Remove private mail exports once reviewed.
 
-The plain text must have standalone lines like `Servicio: Fibra 300`,
+The rule's `service` must match the stored plan label and the invoice, allowing
+case, accent and spacing differences. The plain text must have standalone lines like `Servicio: Fibra 300`,
 `Período: 2026-06-01 al 2026-06-30` and
 `Total (impuestos incluidos): ARS 4.500,00` (also `USD 4,500.00`).
 The full month must end on or one day before the scheduled billing check.
@@ -218,13 +219,20 @@ For later months on a verified case, use `billcutter_savings_evidence_record`
 with a documented comparison for each cycle.
 
 For a Movistar mobile notice with a standalone plan like `Movistar Movil 25GB`,
-set `service` to that line. Add `"dueDate": "2026-07-12"`,
+use a `telco` profile with provider slug `movistar`, `movistar-ar` or
+`movistar-argentina`. A label like `Movistar Móvil` lacks the required data
+allowance. Once verified, update the existing profile by ID in `ops` with
+`billcutter_profile_upsert` to include the exact GB allowance before matching.
+Set `service` to that plan line. Add `"dueDate": "2026-07-12"`,
 `"confirmedFullCycleWithTaxes": true` and `"confirmedUniqueService": true`
 only after independently checking ARS, the inclusive dates, taxes and the
 unique account. The notice must have that exact Vencimiento and matching
 Total a pagar and Total cargos del período amounts. Never derive a billing
-range from a due date. Use manual review for shared plans, other layouts,
-attachments, partial bills, overcharges, incomplete exports or conflicts.
+range from a due date. Any message flagged with attachments sends the export
+to manual review because the CLI cannot inspect the files, even when the
+plain text includes a total. Use manual review for shared plans, other layouts,
+partial or estimated bills (including subject warnings), overcharges,
+incomplete exports or conflicts.
 A `review` result exits nonzero without recording savings.
 
 ---

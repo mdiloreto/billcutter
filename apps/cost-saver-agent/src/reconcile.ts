@@ -77,9 +77,14 @@ function amountMinor(amount: string, currency: Rule['currency']): number {
   return Number(minor);
 }
 
+function normalizeService(value: string): string {
+  return value.normalize('NFD').replaceAll(/\p{M}/gu, '').trim().toLowerCase()
+    .replaceAll(/\s+/g, ' ').replace(/(\d) gb$/, '$1gb');
+}
+
 function noticeTotal(rule: Rule, lines: string[], received: string, dueDate: string): number {
   if (rule.currency !== 'ARS' || !rule.confirmedFullCycleWithTaxes || !rule.confirmedUniqueService ||
-      !/^Movistar Movil \d+GB$/i.test(rule.service)) {
+      !/^movistar movil \d+gb$/.test(normalizeService(rule.service))) {
     throw new Review('confirm_currency_cycle_and_service');
   }
   const due = lines.filter(line => /^Vencimiento\b/i.test(line));
@@ -96,7 +101,7 @@ function noticeTotal(rule: Rule, lines: string[], received: string, dueDate: str
   }
   if (due.length !== 1 || due[0] !== 'Vencimiento' || printedDate !== dueDate.split('-').reverse().join('/') ||
       dueDate < received || diffIsoDatesDays(rule.periodEnd, dueDate) > 31 ||
-      lines.filter(line => /^Movistar Movil\b/i.test(line)).length !== 1 ||
+      lines.filter(line => /^movistar movil\b/.test(normalizeService(line))).length !== 1 ||
       lines.some(line => /^(?:Servicio|Per[ií]odo)\b|\bUSD\b/i.test(line))) {
     throw new Review('check_service_and_due_date');
   }
@@ -108,9 +113,10 @@ function noticeTotal(rule: Rule, lines: string[], received: string, dueDate: str
   return amount;
 }
 
-function invoiceTotal(rule: Rule, lines: string[], received: string): number {
-  if (received < rule.periodEnd || diffIsoDatesDays(rule.periodEnd, received) > 31 || lines.some(line =>
-    /\b(?:parcial|partial|prorrat\w*|pro[- ]?rat\w*|subtotal|anticipo|estimad[oa])\b/i.test(line))) {
+function invoiceTotal(rule: Rule, lines: string[], received: string, subject: string): number {
+  const partial = /\b(?:parcial|partial|prorrat\w*|pro[- ]?rat\w*|subtotal|anticipo|estimad[oa]|estimated?)\b/i;
+  if (received < rule.periodEnd || diffIsoDatesDays(rule.periodEnd, received) > 31 ||
+      partial.test(subject) || lines.some(line => partial.test(line))) {
     throw new Review('ambiguous_or_partial_invoice');
   }
   if (rule.dueDate) return noticeTotal(rule, lines, received, rule.dueDate);
@@ -138,6 +144,7 @@ function matchInvoice(rule: Rule, input: unknown, now: number, timezone: string)
   }
   const invoices = [];
   const ids = new Set<string>();
+  const marker = normalizeService(rule.dueDate ? rule.service : `Servicio: ${rule.service}`);
   for (const item of mail.messages) {
     const received = Date.parse(item.receivedDateTime);
     if (ids.has(item.id) || received > now || received < Date.parse(mail.receivedSince) ||
@@ -145,14 +152,15 @@ function matchInvoice(rule: Rule, input: unknown, now: number, timezone: string)
       throw new Review('duplicate_or_out_of_window');
     }
     ids.add(item.id);
+    if (item.hasAttachments) throw new Review('check_attachments');
     const address = /^[^<>@\r\n]*<([^<>]+)>$/.exec(item.sender.text)?.[1] ?? item.sender.text;
     if (address !== rule.sender) continue;
 
     const body = 'content' in item.body ? item.body.content.text : item.body.text;
     const lines = body.split(/\r?\n/).map(line => line.trim().replaceAll(/\s+/g, ' ')).filter(Boolean);
-    if (!lines.includes(rule.dueDate ? rule.service : `Servicio: ${rule.service}`)) continue;
+    if (!lines.some(line => normalizeService(line) === marker)) continue;
     invoices.push({
-      observedAmountMinor: invoiceTotal(rule, lines, formatLocalIsoDate(received, timezone)),
+      observedAmountMinor: invoiceTotal(rule, lines, formatLocalIsoDate(received, timezone), item.subject?.text ?? ''),
       observedInvoiceRef: `mail-${hash([mail.source, item.id])}`,
       fingerprint: hash(item),
     });
@@ -165,7 +173,7 @@ function matchInvoice(rule: Rule, input: unknown, now: number, timezone: string)
 const Verification = z.object({
   id, expected: z.int().nonnegative(), comparison: z.int().positive(), reference: z.string().trim().min(1),
   checkDate: IsoDateSchema, validUntil: IsoDateSchema.nullable(), status: z.string(),
-  caseStatus: z.string(), observed: z.int().nullable(),
+  caseStatus: z.string(), observed: z.int().nullable(), planLabel: z.string(), category: z.string(),
 });
 
 function inspect(db: DatabaseSync, rule: Rule, invoice: ReturnType<typeof matchInvoice>) {
@@ -174,7 +182,8 @@ function inspect(db: DatabaseSync, rule: Rule, invoice: ReturnType<typeof matchI
     SELECT v.id, v.expected_check_date AS checkDate, v.expected_amount_minor AS expected,
            v.comparison_amount_minor AS comparison, v.comparison_evidence_untrusted AS reference,
            v.status, v.observed_amount_minor AS observed, c.status AS caseStatus, c.valid_until AS validUntil,
-           c.terms_untrusted, c.kind, c.ticket_ref, c.achieved_monthly_minor, c.achieved_pct, p.plan_label, p.updated_at
+           c.terms_untrusted, c.kind, c.ticket_ref, c.achieved_monthly_minor, c.achieved_pct,
+           p.plan_label AS planLabel, p.category, p.updated_at
       FROM bill_verifications v JOIN cases c ON c.id = v.case_id
       JOIN service_profiles p ON p.id = c.profile_id AND p.provider_slug = c.provider_slug
      WHERE c.id = ? AND p.id = ? AND p.provider_slug = ? AND p.currency = ?
@@ -183,6 +192,11 @@ function inspect(db: DatabaseSync, rule: Rule, invoice: ReturnType<typeof matchI
      LIMIT 2`).all(caseId, profileId, providerSlug, currency);
   const result = Verification.safeParse(rows[0]);
   if (!result.success || rows.length !== 1) throw new Review('check_case_and_comparison');
+  if (normalizeService(result.data.planLabel) !== normalizeService(rule.service) ||
+      (rule.dueDate && (result.data.category !== 'telco' ||
+        !['movistar', 'movistar-ar', 'movistar-argentina'].includes(providerSlug)))) {
+    throw new Review('check_service_profile');
+  }
   const { id, expected, comparison, reference, checkDate, validUntil, status, caseStatus, observed } = result.data;
   if (![0, 1].includes(diffIsoDatesDays(periodEnd, checkDate)) || (validUntil && periodEnd > validUntil)) {
     throw new Review('check_billing_cycle');
