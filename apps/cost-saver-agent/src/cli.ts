@@ -17,6 +17,7 @@ import {
 } from '@whatsapp-agents/sdk';
 import { GmailDiscoveryError, isGmailLabelName, readGmailMessages, type GmailDiscoveryOptions } from './gmail-discovery.js';
 import { isOutlookFolderId, readOutlookMessages, resolveOutlookWindow, type OutlookDiscoveryOptions } from './outlook-discovery.js';
+import { reconcile } from './reconcile.js';
 import { createBillcutterAgent, type BillcutterAgentOptions } from './runtime.js';
 import {
   createBillcutterNotificationSinks,
@@ -39,6 +40,10 @@ interface ParsedLedgerArgs {
 }
 
 export type ParsedCliArgs = ParsedLedgerArgs | {
+  readonly command: 'reconcile';
+  readonly checkExpiries: false;
+  readonly options: { rule: string; mail: string; apply?: string };
+} | {
   readonly command: 'outlook';
   readonly checkExpiries: false;
   readonly outlook: OutlookDiscoveryOptions;
@@ -56,6 +61,7 @@ export function formatCliHelp(): string {
     '  billcutter-cli outlook --folder <Graph folder ID> --since <UTC date or timestamp> [--until <exclusive UTC date or timestamp>] [--limit <n>]',
     '    Outlook dates use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ.',
     '  billcutter-cli gmail --label <exact Gmail label name> --since <YYYY-MM-DD> [--limit <n>] [--bodies]',
+    '  billcutter-cli reconcile --rule <path> --mail <path or -> [--apply <reviewed SHA-256 digest>]',
     '  billcutter-cli --help',
     '',
     'Environment variables:',
@@ -154,6 +160,25 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       return { command: 'help', checkExpiries: false };
     }
     return { command: 'serve', checkExpiries: false };
+  }
+
+  if (first === 'reconcile') {
+    if (argv.includes('--help') || argv.includes('-h')) {
+      return { command: 'help', checkExpiries: false };
+    }
+    try {
+      const { values } = parseArgs({
+        args: argv.slice(1),
+        options: { rule: { type: 'string' }, mail: { type: 'string' }, apply: { type: 'string' } },
+      });
+      const { rule, mail, apply } = values;
+      if (rule && rule !== '-' && mail && (apply === undefined || /^[a-f0-9]{64}$/.test(apply))) {
+        return { command: 'reconcile', checkExpiries: false, options: { rule, mail, apply } };
+      }
+    } catch {
+      // Never echo private paths or malformed arguments.
+    }
+    throw new AgentSdkError('ERR_VALIDATION', 'Expected --rule, --mail and optional --apply with a reviewed digest.');
   }
 
   if (first === 'outlook') {
@@ -536,6 +561,13 @@ export async function runCli(
   if (parsed.command === 'help') {
     process.stdout.write(`${formatCliHelp()}\n`);
     return CLI_EXIT_OK;
+  }
+
+  if (parsed.command === 'reconcile') {
+    const dbPath = readEnvTrimmed(env, 'BILLCUTTER_DB_PATH') ?? DEFAULT_BILLCUTTER_DB_PATH;
+    const result = reconcile(parsed.options, dbPath, readEnvTrimmed(env, 'TZ') ?? 'UTC');
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return result.status === 'review' ? 1 : CLI_EXIT_OK;
   }
 
   if (parsed.command === 'outlook') {
