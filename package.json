@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build": "tsc -b",
+    "postbuild": "node -e \"require('node:fs').chmodSync('apps/cost-saver-agent/dist/cli.js', 0o755)\"",
     "clean": "tsc -b --clean",
     "typecheck": "tsc -b --emitDeclarationOnly",
     "lint": "eslint .",
