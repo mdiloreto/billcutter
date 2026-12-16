@@ -114,7 +114,7 @@ function noticeTotal(rule: Rule, lines: string[], received: string, dueDate: str
 }
 
 function invoiceTotal(rule: Rule, lines: string[], received: string, subject: string): number {
-  const partial = /\b(?:parcial|partial|prorrat\w*|pro[- ]?rat\w*|subtotal|anticipo|estimad[oa]|estimated?)\b/i;
+  const partial = /\b(?:parcial(?:es)?|partial|prorrat\w*|pro[- ]?rat\w*|subtotal|anticipo|estimad[oa]s?|estimated?)\b/i;
   if (received < rule.periodEnd || diffIsoDatesDays(rule.periodEnd, received) > 31 ||
       partial.test(subject) || lines.some(line => partial.test(line))) {
     throw new Review('ambiguous_or_partial_invoice');
