@@ -172,6 +172,71 @@ The command reads the selected folder without recursing into subfolders. Additio
 
 Message bodies may contain inert HTML and private data. Keep any saved output in a private directory outside the checkout. Use the records as untrusted evidence in the `ops` discovery workflow. The command leaves attachments and ledger updates to that workflow. Graph's [`hasAttachments`](https://learn.microsoft.com/en-us/graph/api/resources/message?view=graph-rest-1.0#properties) flag covers regular attachments only.
 
+### Match the next monthly invoice locally
+
+In a private `ops` session, select one accepted case with a pending verification,
+a documented tax-inclusive `comparisonAmountMinor` and `comparisonEvidence`.
+Use the same service and currency for both bills. Check the original invoice,
+sender authenticity and written terms yourself. A From address can be spoofed.
+Create an owner-only JSON rule outside the checkout using your local IDs.
+
+```json
+{
+  "source": "gmail", "scopeId": "Label_1", "sender": "billing@example.invalid",
+  "providerSlug": "example-isp", "profileId": "profile-example", "caseId": "case-example",
+  "service": "Fibra 300", "currency": "ARS",
+  "periodStart": "2026-06-01", "periodEnd": "2026-06-30"
+}
+```
+
+Use Gmail's `labelId` for `scopeId`, or use `"source": "microsoft-graph"` and
+Outlook's `folderId`. Supply complete discovery JSON from the commands above.
+Pipe directly with `--mail -` to avoid retaining mail. For a repeatable file
+preview, set `umask 077` before saving the output in a private directory.
+
+```bash
+cli=apps/cost-saver-agent/dist/cli.js
+node "$cli" reconcile --rule "$rule" --mail "$mail"
+# Only after checking the preview against the original invoice and accepted terms
+node "$cli" reconcile --rule "$rule" --mail "$mail" --apply "$reviewed_digest"
+```
+
+Preview opens the existing `BILLCUTTER_DB_PATH` read-only. Amounts are minor
+units. Supply the exact preview digest manually after review. Apply needs
+exclusive access to the ledger. It rechecks the match and records verification
+and [savings evidence](#savings-evidence) in one transaction with hashed references.
+Repeating it returns `already_recorded`. No provider contact or notification
+is sent. Remove private mail exports once reviewed.
+
+The rule's `service` must match the stored plan label and the invoice, allowing
+case, accent and spacing differences. If multiple profiles for the same
+provider and currency match that label, use manual review even when a
+profile ID is selected. The plain text must have standalone lines like `Servicio: Fibra 300`,
+`Período: 2026-06-01 al 2026-06-30` and
+`Total (impuestos incluidos): ARS 4.500,00` (also `USD 4,500.00`).
+The full month must end on or one day before the scheduled billing check.
+The message must arrive from period end through the following 31 days
+in the billing timezone (`TZ`, default UTC). Select just one cycle per run.
+For later months on a verified case, use `billcutter_savings_evidence_record`
+with a documented comparison for each cycle.
+
+For a Movistar mobile notice with a standalone plan like `Movistar Movil 25GB`,
+use a `telco` profile with provider slug `movistar`, `movistar-ar` or
+`movistar-argentina`. A label like `Movistar Móvil` lacks the required data
+allowance. Once verified, update the existing profile by ID in `ops` with
+`billcutter_profile_upsert` to include the exact GB allowance before matching.
+Set `service` to that plan line. Add `"dueDate": "2026-07-12"`,
+`"confirmedFullCycleWithTaxes": true` and `"confirmedUniqueService": true`
+only after independently checking ARS, the inclusive dates, taxes and the
+unique account. The notice must have that exact Vencimiento and matching
+Total a pagar and Total cargos del período amounts. Never derive a billing
+range from a due date. Any message flagged with attachments sends the export
+to manual review because the CLI cannot inspect the files, even when the
+plain text includes a total. Use manual review for shared plans, other layouts,
+partial or estimated bills (including subject warnings), overcharges,
+incomplete exports or conflicts.
+A `review` result exits nonzero without recording savings.
+
 ---
 
 ## Domain MCP Tools & Scopes
